@@ -34,8 +34,12 @@ Superagent 顶栏还常驻三项全局工具：
 - **DSH 主对话（`chat-watch`） & 本地任务（`local-watch`）**：直接在面板或主会话里发任务，无需外部 IM。
 - **诊断透明度**：每个来源页面集中展示健康状态、24 小时统计、被过滤触发与投递丢弃记录，以及配置变更历史。
 
+![Superagent 全渠道来源配置](images/superagent-sources.png)
+
 ### 2.2 全渠道任务纵览与 4 档自治策略（`总览` / `触发` / `评估` / `执行`）
 - **任务纵览看板（`总览`）**：四列展示全部渠道工单（需要人处理置顶、执行中、等待触发/验收、已结束），健康项零噪音。
+
+![Superagent 任务纵览看板](images/superagent-kanban.png)
 - **4 档接单模式（`设置 → 评估`）**：
   - `off`：仅响应明确 `@` 指派的授权请求；
   - `observe`（默认）：对潜在信号做研判并记录「本会接单」，不实际动手；
@@ -55,6 +59,8 @@ Superagent 顶栏还常驻三项全局工具：
   - **全局偏好**（弱建议，需至少 2 个仓库独立证据，永不覆盖仓库经验）；
   - **临时池与待反思观察**：一次性修复与待提炼信号，不占常驻提示词，由 Agent 通过 `memory_recall`（FTS5 + BM25 + CJK 2-gram）按需召回并自动过期。
 - **可审阅、可回滚**：工单结束后自动蒸馏经验，写入前强制过密钥与提示词注入检测；支持面板查看、触发「立即反思」、单条删除及按日志无损撤销，也可直接管理团队公约与提示词版本历史。
+
+![Superagent Agent 中心与三层自主演进记忆](images/superagent-agents.png)
 
 ### 2.5 独立卡死监测看门狗（Watchdog V1 + V2）
 - **V1 零开销机械探针**：实时监测静默超时、连续工具报错（识别非零退出码）、同动作/同文件死循环与步数超限，自动豁免轮询/等待类工具。
@@ -82,6 +88,12 @@ Superagent 顶栏还常驻三项全局工具：
 | **网络日志** | 全局出站与拦截审计视图：支持按 VM / 动作（放行、注入、拦截）/ 类型 / 关键字与时间分片柱状图筛选，支持顶级域名行内原地展开路径并从右侧抽屉下钻单条请求明细。 |
 
 此外，`dsh-truebot` 向宿主 Agent 提供受限工具集（只读 `truebot_list/status/logs` 免审批；变更类 `truebot_create/start/stop/delete/set_allow/autostart` 强制走 DSH 原生人工审批卡片），受保护容器一律只读禁改。
+
+![Truebot VM 管理控制台](images/truebot-vms.png)
+
+| 零信任 LLM 网关与 Repo 级 API Key | 全局出站网络与拦截审计日志 |
+| :---: | :---: |
+| ![Truebot LLM 网关](images/truebot-llm-gateway.png) | ![Truebot 网络日志审计](images/truebot-netlogs.png) |
 
 ---
 

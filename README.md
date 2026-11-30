@@ -2,6 +2,26 @@
 
 `ds-superbox` 是 **Superagent 组织编排层** 与 **Truebot VM 管理控制台** 的 Monorepo，面向 DeepSeek Harness（`0.2.1-rc.5`）提供两个协作插件包，配合底层沙盒仓库 [`truebot`](https://github.com/nishuzumi/truebot) 构成零信任、可自治的多 Agent 工作台。
 
+## 界面预览
+
+> 所有截图均在 `2560×1440`（2K）视窗下实拍，点击任意图片可查看 2K 原图。
+
+### Superagent 组织编排与全渠道工单中心
+
+![Superagent 任务纵览看板](docs/images/superagent-kanban.png)
+
+| 全渠道来源工作台（GitHub 多仓 · Cloudflare Webhook） | Agent 中心与三层自主演进记忆 |
+| :---: | :---: |
+| ![Superagent 全渠道来源配置](docs/images/superagent-sources.png) | ![Superagent Agent 中心与经验记忆](docs/images/superagent-agents.png) |
+
+### Truebot VM 管理与零信任网关控制台
+
+![Truebot VM 管理控制台](docs/images/truebot-vms.png)
+
+| 零信任 LLM 网关与 Repo 级 API Key | 全局出站网络与拦截审计日志 |
+| :---: | :---: |
+| ![Truebot LLM 网关](docs/images/truebot-llm-gateway.png) | ![Truebot 网络日志审计](docs/images/truebot-netlogs.png) |
+
 ## 文档导航
 
 | 文档 | 内容 |
