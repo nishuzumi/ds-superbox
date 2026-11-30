@@ -1,0 +1,71 @@
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS build
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV npm_config_registry=$NPM_REGISTRY
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+ && npm install -g pnpm@11.7.0
+WORKDIR /build/superagent
+COPY packages/dsh-superagent/package.json packages/dsh-superagent/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY packages/dsh-superagent/ ./
+RUN pnpm run build \
+ && mkdir -p /bundle \
+ && cp -a package.json LICENSE lib daemon cordis.patch.yml prompts roles skills locale /bundle/
+
+# Koffi's install script selects a prebuild using the running Node architecture.
+FROM node:24-bookworm-slim AS runtime-deps
+ARG DSH_VERSION=0.2.1-rc.5
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV npm_config_registry=$NPM_REGISTRY
+COPY deploy/acp-bin.mjs /tmp/acp-bin.mjs
+RUN mkdir -p /runtime \
+ && printf '{"name":"acp-runtime","private":true,"overrides":{"zod":"$zod"}}\n' > /runtime/package.json \
+ && npm install --prefix /runtime --omit=dev --no-audit --no-fund \
+    "@deepseek-ai/dsh-base@$DSH_VERSION" \
+    "@deepseek-ai/dsh-acp-app@$DSH_VERSION" \
+    "@deepseek-ai/dsh-app-boot@$DSH_VERSION" \
+    "@deepseek-ai/dsh-cmdline@$DSH_VERSION" \
+    "@deepseek-ai/dsh-home-paths@$DSH_VERSION" \
+    "@deepseek-ai/dsh-http-proxy@$DSH_VERSION" \
+    "@deepseek-ai/dsh-launch-environment@$DSH_VERSION" \
+    "@deepseek-ai/dsh-mcp-client@$DSH_VERSION" \
+    pnpm@11.7.0 proper-lockfile@4.1.2 zod@4.4.3 \
+ && mkdir -p /runtime/node_modules/@deepseek-ai/dsh/lib \
+ && node -e 'const fs=require("fs"),p=JSON.parse(fs.readFileSync("/runtime/package.json","utf8"));fs.writeFileSync("/runtime/node_modules/@deepseek-ai/dsh/package.json",JSON.stringify({name:"@deepseek-ai/dsh",version:process.argv[1],type:"module",bin:{dsh:"./lib/bin.js"},dependencies:p.dependencies},null,2)+"\n")' "$DSH_VERSION" \
+ && install -m 0755 /tmp/acp-bin.mjs /runtime/node_modules/@deepseek-ai/dsh/lib/bin.js \
+ && pty_prebuilds=/runtime/node_modules/node-pty/prebuilds \
+ && if [ -d "$pty_prebuilds" ]; then \
+      find "$pty_prebuilds" -mindepth 1 -maxdepth 1 -type d ! -name "linux-$(node -p process.arch)" -exec rm -rf {} +; \
+    fi \
+ && rm -rf /runtime/node_modules/pnpm/dist/node_modules/@reflink/reflink-darwin-* \
+           /runtime/node_modules/pnpm/dist/node_modules/@reflink/reflink-win32-* \
+ && find /runtime/node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -delete \
+ && rm -rf /root/.npm \
+ && test -f /runtime/node_modules/@deepseek-ai/dsh/lib/bin.js
+
+FROM node:24-bookworm-slim AS node-target
+
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl ca-certificates gnupg jq ripgrep openssh-client python3 \
+ && install -m 0755 -d /etc/apt/keyrings \
+ && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=node-target /usr/local/bin/node /usr/bin/node
+COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
+COPY --from=runtime-deps /runtime/node_modules/ /usr/lib/node_modules/
+COPY --from=build /bundle/ /opt/dsh/superagent/
+RUN chmod -R a+rX /opt/dsh/superagent \
+ && ln -s /usr/bin/gh /usr/local/bin/gh \
+ && ln -s /usr/lib/node_modules /opt/dsh/superagent/node_modules \
+ && ln -s /usr/lib/node_modules/npm/bin/npm-cli.js /usr/bin/npm \
+ && ln -s /usr/lib/node_modules/npm/bin/npx-cli.js /usr/bin/npx \
+ && ln -s /usr/lib/node_modules/.bin/pnpm /usr/bin/pnpm \
+ && ln -s /usr/lib/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/bin/dsh
+COPY --chmod=0644 deploy/docker-sandbox-init.sh /usr/local/share/truebot/docker-sandbox-init.sh
+USER ubuntu
+WORKDIR /home/ubuntu
+ENTRYPOINT []
+CMD ["/usr/bin/sleep", "infinity"]

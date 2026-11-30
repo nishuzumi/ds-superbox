@@ -1,0 +1,68 @@
+include:
+  - ${TRUEBOT_REPO_DIR:-../truebot}/docker-compose.yml
+
+services:
+  sa-repo-image:
+    image: sa-repo:0
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.sandbox
+      args:
+        DSH_VERSION: ${DSH_VERSION:-0.2.1-rc.5}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+    entrypoint: ["/bin/true"]
+    restart: "no"
+  sa-repo-docker-image:
+    image: sa-repo-docker:0
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.sandbox-docker
+      additional_contexts:
+        sa-repo:0: service:sa-repo-image
+      args:
+        DOCKER_DIND_IMAGE: ${DOCKER_DIND_IMAGE:-docker:28-dind}
+    depends_on:
+      sa-repo-image:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/true"]
+    restart: "no"
+  superagent-hub:
+    image: superagent-hub:0.1.0
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.hub
+      args:
+        DSH_VERSION: ${DSH_VERSION:-0.2.1-rc.5}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+    network_mode: host
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      sa-control:
+        condition: service_healthy
+      sa-repo-image:
+        condition: service_completed_successfully
+      sa-repo-docker-image:
+        condition: service_completed_successfully
+    environment:
+      HUB_DATA_DIR: ${HUB_DATA_DIR:-/var/lib/superagent}
+      TRUEBOT_DATA_DIR: ${TRUEBOT_DATA_DIR:-/var/lib/truebot}
+      HUB_HOST: ${HUB_HOST:-127.0.0.1}
+      HUB_PORT: ${HUB_PORT:-3095}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+    volumes:
+      - ${HUB_DATA_DIR:-/var/lib/superagent}:${HUB_DATA_DIR:-/var/lib/superagent}
+      - ${TRUEBOT_DATA_DIR:-/var/lib/truebot}:${TRUEBOT_DATA_DIR:-/var/lib/truebot}:ro
+    tmpfs:
+      - ${TRUEBOT_DATA_DIR:-/var/lib/truebot}/state:ro,nosuid,nodev,noexec,size=64k,mode=0000
+    healthcheck:
+      test: ["CMD-SHELL", "test -s \"${HUB_DATA_DIR:-/var/lib/superagent}/login-url.txt\""]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s

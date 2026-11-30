@@ -1,0 +1,4 @@
+# dsh-truebot: the truebot service, its agent tools and the VM page. The key file is set in the profile's own patch.
+- insert:
+    - id: dsh-truebot
+      name: dsh-truebot

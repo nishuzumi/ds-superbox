@@ -1,0 +1,12 @@
+# syntax=docker/dockerfile:1
+ARG DOCKER_DIND_IMAGE=docker:28-dind
+FROM ${DOCKER_DIND_IMAGE} AS docker-bins
+FROM sa-repo:0
+COPY --from=docker-bins /usr/local/bin/docker /usr/local/bin/dockerd /usr/local/bin/docker-init /usr/local/bin/docker-proxy /usr/local/bin/containerd /usr/local/bin/containerd-shim-runc-v2 /usr/local/bin/ctr /usr/local/bin/runc /usr/local/bin/
+COPY --from=docker-bins /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
+COPY --chmod=0755 deploy/docker-sandbox-init.sh /usr/local/bin/truebot-docker-init
+LABEL provisioner.docker="1"
+USER ubuntu
+WORKDIR /home/ubuntu
+ENTRYPOINT ["/usr/local/bin/truebot-docker-init"]
+CMD ["/usr/bin/sleep", "infinity"]

@@ -1,0 +1,78 @@
+name: Publish images
+
+'on':
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag override (defaults to the selected Git tag or commit SHA)
+        type: string
+      latest:
+        description: Also publish the latest image tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [sandbox, hub]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve image tags
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_LATEST: ${{ inputs.latest }}
+        run: |
+          tag=$INPUT_TAG
+          if [[ -z "$tag" ]]; then
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              tag=$GITHUB_REF_NAME
+            else
+              tag=$GITHUB_SHA
+            fi
+          fi
+          if [[ ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo 'Invalid Docker image tag' >&2
+            exit 1
+          fi
+          latest=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$INPUT_LATEST" == true ]]; then
+            latest=true
+          fi
+          printf 'owner=%s\ntag=%s\nlatest=%s\n' "${GITHUB_REPOSITORY_OWNER,,}" "$tag" "$latest" >> "$GITHUB_OUTPUT"
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ steps.release.outputs.owner }}/ds-superbox-${{ matrix.image }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ steps.release.outputs.tag }}
+            type=raw,value=latest,enable=${{ steps.release.outputs.latest }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.${{ matrix.image }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

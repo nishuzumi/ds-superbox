@@ -1,0 +1,110 @@
+services:
+  sa-gateway-image:
+    image: ghcr.io/${GHCR_OWNER:-nishuzumi}/truebot-gateway:${TRUEBOT_TAG:-latest}
+    entrypoint: ["/bin/true"]
+    restart: "no"
+  sa-repo-image:
+    image: ghcr.io/${GHCR_OWNER:-nishuzumi}/ds-superbox-sandbox:${DS_SUPERBOX_TAG:-latest}
+    entrypoint: ["/bin/true"]
+    restart: "no"
+  sa-repo-docker-image:
+    image: sa-repo-docker:0
+    pull_policy: build
+    build:
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-ghcr.io/${GHCR_OWNER:-nishuzumi}/ds-superbox-sandbox:${DS_SUPERBOX_TAG:-latest}}
+        DOCKER_DIND_IMAGE: ${DOCKER_DIND_IMAGE:-docker:28-dind}
+      dockerfile_inline: |
+        ARG BASE_IMAGE=sa-repo:0
+        ARG DOCKER_DIND_IMAGE=docker:28-dind
+        FROM $${DOCKER_DIND_IMAGE} AS docker-bins
+        FROM $${BASE_IMAGE}
+        USER root
+        COPY --from=docker-bins /usr/local/bin/docker /usr/local/bin/dockerd /usr/local/bin/docker-init /usr/local/bin/docker-proxy /usr/local/bin/containerd /usr/local/bin/containerd-shim-runc-v2 /usr/local/bin/ctr /usr/local/bin/runc /usr/local/bin/
+        COPY --from=docker-bins /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
+        RUN install -m 0755 /usr/local/share/truebot/docker-sandbox-init.sh /usr/local/bin/truebot-docker-init
+        LABEL provisioner.docker="1"
+        USER ubuntu
+        WORKDIR /home/ubuntu
+        ENTRYPOINT ["/usr/local/bin/truebot-docker-init"]
+        CMD ["/usr/bin/sleep", "infinity"]
+    depends_on:
+      sa-repo-image:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/true"]
+    restart: "no"
+  sa-control:
+    image: ghcr.io/${GHCR_OWNER:-nishuzumi}/truebot-control:${TRUEBOT_TAG:-latest}
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, DAC_OVERRIDE, CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      sa-gateway-image:
+        condition: service_completed_successfully
+        restart: true
+      sa-repo-image:
+        condition: service_completed_successfully
+        restart: true
+      sa-repo-docker-image:
+        condition: service_completed_successfully
+        restart: true
+    environment:
+      TRUEBOT_DATA_DIR: ${TRUEBOT_DATA_DIR:-/var/lib/truebot}
+      TRUEBOT_RUNTIME: ${TRUEBOT_RUNTIME:-runsc}
+      TRUEBOT_DIND_RUNTIME: ${TRUEBOT_DIND_RUNTIME:-}
+      TRUEBOT_PROTECTED_BOXES: ${TRUEBOT_PROTECTED_BOXES:-}
+      TRUEBOT_GATEWAY_IMAGE: ghcr.io/${GHCR_OWNER:-nishuzumi}/truebot-gateway:${TRUEBOT_TAG:-latest}
+      TRUEBOT_BASE_IMAGE: ghcr.io/${GHCR_OWNER:-nishuzumi}/ds-superbox-sandbox:${DS_SUPERBOX_TAG:-latest}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/run/docker/netns:/var/run/docker/netns:ro,rslave
+      - ${TRUEBOT_DATA_DIR:-/var/lib/truebot}:${TRUEBOT_DATA_DIR:-/var/lib/truebot}
+    healthcheck:
+      test: [CMD, /usr/local/bin/truebot-entrypoint.sh, health]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+  sa-api:
+    image: ghcr.io/${GHCR_OWNER:-nishuzumi}/truebot-control:${TRUEBOT_TAG:-latest}
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      sa-control:
+        condition: service_healthy
+    environment:
+      TRUEBOT_ROLE: api
+      TRUEBOT_DATA_DIR: ${TRUEBOT_DATA_DIR:-/var/lib/truebot}
+    volumes:
+      - ${TRUEBOT_DATA_DIR:-/var/lib/truebot}:${TRUEBOT_DATA_DIR:-/var/lib/truebot}
+  superagent-hub:
+    image: ghcr.io/${GHCR_OWNER:-nishuzumi}/ds-superbox-hub:${DS_SUPERBOX_TAG:-latest}
+    network_mode: host
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      sa-control:
+        condition: service_healthy
+    environment:
+      HUB_DATA_DIR: ${HUB_DATA_DIR:-/var/lib/superagent}
+      TRUEBOT_DATA_DIR: ${TRUEBOT_DATA_DIR:-/var/lib/truebot}
+      HUB_HOST: ${HUB_HOST:-127.0.0.1}
+      HUB_PORT: ${HUB_PORT:-3095}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+    volumes:
+      - ${HUB_DATA_DIR:-/var/lib/superagent}:${HUB_DATA_DIR:-/var/lib/superagent}
+      - ${TRUEBOT_DATA_DIR:-/var/lib/truebot}:${TRUEBOT_DATA_DIR:-/var/lib/truebot}:ro
+    tmpfs:
+      - ${TRUEBOT_DATA_DIR:-/var/lib/truebot}/state:ro,nosuid,nodev,noexec,size=64k,mode=0000
+    healthcheck:
+      test: ["CMD-SHELL", "test -s \"${HUB_DATA_DIR:-/var/lib/superagent}/login-url.txt\""]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
