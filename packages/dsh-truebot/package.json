@@ -1,5 +1,6 @@
 {
   "name": "dsh-truebot",
+  "author": "DeepSeek Harness Team <team@dsh.dev>",
   "version": "0.1.0",
   "license": "MIT",
   "repository": {
@@ -47,6 +48,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": "^0.2.1-alpha.2"
   },
   "peerDependencies": {
     "zod": "*"

@@ -83,23 +83,28 @@ docker compose up -d --build
 
 ## 方式三：接入已有 DSH 面板（`dsh plugin add`）
 
-在仓库根目录运行下列命令。需要已安装的 DSH 和 Node.js 24。桌面版请先退出应用。
+无需克隆仓库。需要已安装的 DSH、Node.js 24 和 `pnpm`；桌面版请先退出应用，且以运行 DSH 的普通用户执行（勿用 `sudo`）。
 
 ```sh
-./deploy/install-dsh-plugin.sh                 # 本机工作台
-./deploy/install-dsh-plugin.sh --with-truebot  # 同时接入 Truebot VM
+# 本机工作台
+curl -fsSL https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/install-dsh-plugin.sh | sh
+
+# 同时接入 Truebot VM（先按上方「仅安装 Truebot」起好服务并安全复制主令牌副本）
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "${DSH_HOME:-$HOME/.dsh}/superagent/secrets"
+sudo install -o "$(id -un)" -g "$(id -gn)" -m 0600 /var/lib/truebot/token "${DSH_HOME:-$HOME/.dsh}/superagent/secrets/truebot-admin.key"
+curl -fsSL https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/install-dsh-plugin.sh | sh -s -- --with-truebot
 ```
 
-接入 VM 前，先按上方「仅安装 Truebot」启动服务并构建 `sa-repo:0`。运行安装脚本的 DSH 用户须能读取 `/var/lib/truebot/token` 并写入 `/var/lib/superagent`。可用 `--truebot-data`、`--truebot-url` 与 `--data-dir` 指向其他位置。脚本会签发面板密钥并写入 VM 配置，安装后请重启 DSH。
+可用 `--truebot-url` 与 `--data-dir` 指向其他位置；脚本会自动签发 `dsh-truebot` 密钥并写入 `vm-host.json` 与 `cordis.patch.yml`，完成后重启 DSH 即可生效。
 
-只安装插件也可以直接用 DSH 原生命令。首次启动前需在 profile 的 `cordis.patch.yml` 中为 `dsh-superagent` 设置可写的绝对路径 `stateDir`。
+只安装插件也可以直接用 DSH 原生命令（首次启动前在 profile 的 `cordis.patch.yml` 中为 `dsh-superagent` 设置可写的绝对路径 `stateDir`）：
 
 ```sh
 dsh plugin --profile web add dsh-superagent
 ```
 
-- `--profile desktop` 接入桌面版。`--version 0.1.0` 固定版本，`--version next` 安装预发布。
-- 维护者推送 `v*` tag 后，`publish-npm.yml` 构建并发布两个包。正式版发到 `latest`，预发布发到 `next`。可手动用 `dry_run` 演练，并配置 npm Trusted Publishing 或 `NPM_TOKEN` 仓库 Secret 用于正式发布。
+- `--profile desktop` 接入桌面版；`--version 0.1.0` 固定版本，`--version next` 安装预发布。
+- 维护者推送 `v*` tag 后，`publish-npm.yml` 自动构建并发布两个包（正式版 `latest`，预发布 `next`；可手动用 `dry_run` 演练）。首次发布新包需先配置 `NPM_TOKEN` 仓库 Secret（或本地首推建包），建包后可改用 npm Trusted Publishing（OIDC）。
 
 ## 配置变量
 

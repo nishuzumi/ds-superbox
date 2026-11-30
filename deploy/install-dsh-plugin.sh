@@ -9,7 +9,7 @@ Usage: install-dsh-plugin.sh [options]
   --with-truebot           Install and configure the Truebot plugin
   --local-dir <dir>        Install existing pnpm pack archives from this directory
   --dsh-home <dir>         DSH home (default: $DSH_HOME or $HOME/.dsh)
-  --data-dir <dir>         Data directory (default: $DSH_HOME/superagent or /var/lib/superagent with Truebot)
+  --data-dir <dir>         Data directory (default: $DSH_HOME/superagent)
   --truebot-url <url>      Truebot URL (default: http://127.0.0.1:3200)
   --truebot-data <dir>     Truebot data directory (default: /var/lib/truebot)
   --registry <url>         Custom npm registry
@@ -46,12 +46,15 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$profile" in web|desktop) ;; *) fail '--profile must be web or desktop' ;; esac
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ -z "${DSH_HOME:-}" ]; then
+  fail 'Run this script as the DSH user without sudo (or pass --dsh-home explicitly).'
+fi
 command -v dsh >/dev/null || fail 'dsh is required'
 command -v node >/dev/null || fail 'Node.js is required'
 DSH_HOME=$(node -p 'require("node:path").resolve(process.argv[1])' -- "$dsh_home")
 export DSH_HOME
 if [ -z "$data" ]; then
-  if [ "$with_truebot" = true ]; then data=/var/lib/superagent; else data=$DSH_HOME/superagent; fi
+  data=$DSH_HOME/superagent
 fi
 if [ -n "$registry" ]; then
   npm_config_registry=$registry
@@ -85,7 +88,7 @@ dsh plugin --profile "$profile" add "$@"
 
 node --input-type=module - "$profile" "$data" "$with_truebot" "$truebot_url" "$truebot_data" <<'JS'
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 
@@ -117,6 +120,7 @@ const patch = parseDocument(original);
 if (patch.errors.length) throw new Error(`Invalid YAML in ${patchPath}`);
 if (patch.contents === null) patch.contents = patch.createNode([]);
 if (!isSeq(patch.contents)) throw new Error(`Expected a YAML list in ${patchPath}`);
+if (patch.contents.items.length === 0) patch.contents.flow = false;
 let changed = false;
 function configure(id, defaults) {
   const entry = patch.contents.items.find(item => isMap(item) && item.get('id') === id);
@@ -125,7 +129,7 @@ function configure(id, defaults) {
     changed = true;
     return;
   }
-  if (!entry.has('config')) entry.set('config', patch.createNode({}));
+  if (entry.get('config') == null) entry.set('config', patch.createNode({}));
   const config = entry.get('config');
   if (!isMap(config)) throw new Error(`Expected a config mapping for ${id} in ${patchPath}`);
   for (const [key, value] of Object.entries(defaults)) {
@@ -153,6 +157,7 @@ if (withTruebot === 'true') {
   configure('dsh-truebot', { url: baseUrl, keyFile, panelKeyFile: tokenFile, grants: ['models', 'control', 'github-push'] });
 
   for (const dir of [dataDir, stateDir, secrets, catalog, join(catalog, 'skills'), repos, runtimeRoot]) makeDir(dir);
+  chmodSync(secrets, 0o700);
   if (!existsSync(tokenFile)) {
     const token = readFileSync(resolve(truebotData, 'token'), 'utf8').trim();
     if (!token) throw new Error('Truebot admin token is empty');

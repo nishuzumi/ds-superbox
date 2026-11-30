@@ -30,9 +30,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
-      - name: Install pnpm
-        run: npm install --global pnpm@11.7.0
+      - name: Install npm and pnpm
+        run: npm install --global npm@^11.6.2 pnpm@11.7.0
       - name: Resolve npm version and dist-tag
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -81,9 +80,17 @@ jobs:
         run: |
           args=(--access public --tag "$DIST_TAG")
           if [[ "$DRY_RUN" == true ]]; then
+            unset NODE_AUTH_TOKEN
             args+=(--dry-run)
           else
-            if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            if [[ -n "$NODE_AUTH_TOKEN" ]]; then
+              npmrc=$(mktemp)
+              trap 'rm -f "$npmrc"' EXIT
+              chmod 0600 "$npmrc"
+              printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$npmrc"
+              export NPM_CONFIG_USERCONFIG="$npmrc"
+            else
+              unset NODE_AUTH_TOKEN
               echo 'Using npm Trusted Publishing. Configure this workflow as a trusted publisher on npm or add the NPM_TOKEN repository secret.'
             fi
             if [[ "$PUBLIC_REPOSITORY" == true ]]; then
