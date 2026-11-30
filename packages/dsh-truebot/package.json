@@ -2,6 +2,13 @@
   "name": "dsh-truebot",
   "version": "0.1.0",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nishuzumi/ds-superbox.git",
+    "directory": "packages/dsh-truebot"
+  },
+  "homepage": "https://github.com/nishuzumi/ds-superbox#readme",
+  "publishConfig": { "access": "public" },
   "description": "Manage truebot boxes (VMs), network rules, secrets, ports, and interactive PTY terminals from DSH",
   "type": "module",
   "exports": {

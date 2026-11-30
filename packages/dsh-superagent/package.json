@@ -3,7 +3,13 @@
   "author": "DeepSeek Harness Team <team@dsh.dev>",
   "license": "MIT",
   "version": "0.1.0",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nishuzumi/ds-superbox.git",
+    "directory": "packages/dsh-superagent"
+  },
+  "homepage": "https://github.com/nishuzumi/ds-superbox#readme",
+  "publishConfig": { "access": "public" },
   "description": "A proactive agent for one GitHub repository, as a DSH (DeepSeek Harness) bundle: it listens to GitHub and optionally Feishu, evaluates requests under a Policy, turns authorized ones into Tickets, and executes each in its own DSH Session.",
   "type": "module",
   "main": "lib/index.js",
@@ -64,6 +70,7 @@
   "packageManager": "pnpm@11.7.0",
   "dependencies": {
     "proper-lockfile": "4.1.2",
+    "yaml": "2.9.1",
     "zod": "4.4.3"
   },
   "peerDependencies": {

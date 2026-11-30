@@ -83,82 +83,23 @@ docker compose up -d --build
 
 ## 方式三：接入已有 DSH 面板（`dsh plugin add`）
 
-如果宿主机上已经安装并运行了 DSH（Web 或 Desktop），无需再跑一个 `superagent-hub` 容器，可以直接把 `dsh-superagent`（及可选的 `dsh-truebot`）作为插件装入现有 DSH profile。
+在仓库根目录运行下列命令。需要已安装的 DSH 和 Node.js 24。桌面版请先退出应用。
 
-1. 克隆并构建插件包（在未发布到公网 npm 前，先本地打包 `.tgz`；发布到 npm/私仓后可直接用包名替代 `.tgz` 路径）：
+```sh
+./deploy/install-dsh-plugin.sh                 # 本机工作台
+./deploy/install-dsh-plugin.sh --with-truebot  # 同时接入 Truebot VM
+```
 
-   ```sh
-   rm -rf /tmp/dsh-pkgs && mkdir -p /tmp/dsh-pkgs
-   git clone https://github.com/nishuzumi/ds-superbox.git ds-superbox
-   cd ds-superbox/packages/dsh-superagent
-   pnpm install --frozen-lockfile && pnpm run build && pnpm pack --pack-destination /tmp/dsh-pkgs
-   ```
+接入 VM 前，先按上方「仅安装 Truebot」启动服务并构建 `sa-repo:0`。运行安装脚本的 DSH 用户须能读取 `/var/lib/truebot/token` 并写入 `/var/lib/superagent`。可用 `--truebot-data`、`--truebot-url` 与 `--data-dir` 指向其他位置。脚本会签发面板密钥并写入 VM 配置，安装后请重启 DSH。
 
-   若还需要接入 Truebot VM 沙盒管理面板，同时构建并打包 `dsh-truebot`：
+只安装插件也可以直接用 DSH 原生命令。首次启动前需在 profile 的 `cordis.patch.yml` 中为 `dsh-superagent` 设置可写的绝对路径 `stateDir`。
 
-   ```sh
-   deps="$(cd ../dsh-superagent/node_modules && pwd)"
-   cd ../dsh-truebot
-   npm install --prefix /tmp/dsh-client-deps --no-audit --no-fund @xterm/addon-fit@0.11.0 @xterm/xterm@6.0.0 @novnc/novnc@1.5.0
-   mkdir -p node_modules
-   ln -sfn "$deps/@deepseek-ai" "$deps/@types" "$deps/react" "$deps/react-dom" \
-     "$deps/zod" "$deps/tsdown" "$deps/typescript" /tmp/dsh-client-deps/node_modules/@xterm /tmp/dsh-client-deps/node_modules/@novnc node_modules/
-   "$deps/.bin/tsdown"
-   pnpm pack --pack-destination /tmp/dsh-pkgs
-   ```
+```sh
+dsh plugin --profile web add dsh-superagent
+```
 
-2. 使用 DSH 原生插件命令装入已有 profile（Web 用 `--profile web`，桌面版先退出应用后用 `--profile desktop`）：
-
-   ```sh
-   # 仅本机工作台（不接 Truebot VM 沙盒）：
-   dsh plugin --profile web add /tmp/dsh-pkgs/dsh-superagent-*.tgz
-
-   # 同时接入 Truebot VM 沙盒管理面板：
-   dsh plugin --profile web add /tmp/dsh-pkgs/dsh-superagent-*.tgz /tmp/dsh-pkgs/dsh-truebot-*.tgz
-   ```
-
-   本机需要团队协作时，可另装 `@deepseek-ai/dsh-experimental-agent-team-profile`。Minimal ACP VM 使用 Hub 提供的 MCP 团队工具。
-
-3. 在已有 profile 的 `cordis.patch.yml`（默认位于 `${DSH_HOME:-~/.dsh}/profiles/web/cordis.patch.yml`）中追加插件配置，并重启 DSH：
-   - **仅本机模式**：只需配置 `dsh-superagent` 的 `stateDir`（如 `~/.dsh/superagent-state`，或由当前 DSH 运行用户创建的可写目录），无需 `vmHost` 或 Truebot。
-   - **接入 Truebot VM 沙盒**：先按上方「仅安装 Truebot」启动 `truebot` 并构建 `sa-repo:0`，再将目录与密钥属主设为运行 DSH 的用户并签发 `dsh-truebot` 密钥（不改动 `/var/lib/truebot/token` 本身权限）：
-
-     ```sh
-     # 1) 为当前 DSH 运行用户准备目录，复制只读主令牌副本并签发 boxes 权限密钥
-     DSH_USER="$(id -un)" && DSH_GROUP="$(id -gn)"
-     sudo install -d -o "$DSH_USER" -g "$DSH_GROUP" -m 0700 \
-       /var/lib/superagent /var/lib/superagent/hub-state \
-       /var/lib/superagent/secrets /var/lib/superagent/catalog/skills /var/lib/superagent/repos
-     sudo install -o "$DSH_USER" -g "$DSH_GROUP" -m 0600 \
-       /var/lib/truebot/token /var/lib/superagent/secrets/truebot-admin.key
-     (
-       umask 077
-       curl -fsS -X POST http://127.0.0.1:3200/v1/keys \
-         -H "Authorization: Bearer $(cat /var/lib/superagent/secrets/truebot-admin.key)" \
-         -H 'Content-Type: application/json' \
-         -d '{"name":"dsh-truebot","scope":"boxes"}' | jq -r '.key' \
-         > /var/lib/superagent/secrets/dsh-truebot.key
-     )
-     ```
-
-     `/var/lib/superagent/vm-host.json` 最小模板（路径按实际 DSH profile 目录调整）：
-
-     ```json
-     {
-       "truebot": { "url": "http://127.0.0.1:3200", "tokenFile": "/var/lib/superagent/secrets/truebot-admin.key" },
-       "runtimeRoot": "/path/to/dsh-runtime-root",
-       "secrets": "/var/lib/superagent/secrets",
-       "superagent": "/path/to/profile/node_modules/dsh-superagent",
-       "catalog": "/var/lib/superagent/catalog",
-       "repos": "/var/lib/superagent/repos",
-       "image": "sa-repo:0",
-       "memoryMB": 4096
-     }
-     ```
-
-     然后在 `cordis.patch.yml` 中配置 `dsh-superagent`（`stateDir: "/var/lib/superagent/hub-state"` 与 `vmHost: "/var/lib/superagent/vm-host.json"`）及 `dsh-truebot`（`url: "http://127.0.0.1:3200"`、`keyFile: "/var/lib/superagent/secrets/dsh-truebot.key"`、`panelKeyFile: "/var/lib/superagent/secrets/truebot-admin.key"`、`grants: ["models", "control", "github-push"]`）。
-
-   接入后，原有 DSH 中的模型供应商与 API Key 会自动被 Superagent 复用并同步到 Truebot 网关与 VM。
+- `--profile desktop` 接入桌面版。`--version 0.1.0` 固定版本，`--version next` 安装预发布。
+- 维护者推送 `v*` tag 后，`publish-npm.yml` 构建并发布两个包。正式版发到 `latest`，预发布发到 `next`。可手动用 `dry_run` 演练，并配置 npm Trusted Publishing 或 `NPM_TOKEN` 仓库 Secret 用于正式发布。
 
 ## 配置变量
 
