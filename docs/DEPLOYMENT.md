@@ -33,7 +33,7 @@ gVisor 用用户态内核在 Agent 沙盒与 Linux 宿主机之间增加一层�
    docker compose -f docker-compose.release.yml up -d
    ```
 
-   固定版本时在 `.env` 中分别设置 `DS_SUPERBOX_TAG=v0.1.0` 和 `TRUEBOT_TAG=v0.1.0`，按两个仓库实际发布的兼容版本替换。
+   固定版本时在 `.env` 中分别设置 `DS_SUPERBOX_TAG=v0.1.1` 和 `TRUEBOT_TAG=v0.1.0`，按两个仓库实际发布的兼容版本替换。
    所选 `DS_SUPERBOX_TAG` 的沙盒镜像需包含 Docker 初始化脚本，供本地组装使用。
 
 3. 读取登录链接。远程访问时先在浏览器所在机器建立 SSH 隧道，再打开原链接。链接含凭据，Hub 重启后重新读取。
@@ -66,7 +66,7 @@ docker compose -f docker-compose.release.yml pull && docker compose -f docker-co
 
 | ds-superbox（npm / `ds-superbox-*` 镜像） | truebot 插件（npm） | `truebot-control` / `truebot-gateway` 镜像 | DSH |
 | --- | --- | --- | --- |
-| `v0.1.x` | `0.1.0` | `v0.1.0` | `^0.2.1-alpha.2`（实测 `0.2.1-rc.5`） |
+| `v0.1.x` | `0.1.1` | `v0.1.0` | `^0.2.1-alpha.2`（实测 `0.2.1-rc.5`） |
 
 `DS_SUPERBOX_TAG` 与 `TRUEBOT_TAG` 按同一行组合固定；未列出的组合未经验证。
 
@@ -114,7 +114,7 @@ dsh plugin --profile web add ds-superbox
 dsh plugin --profile web add truebot
 ```
 
-- `--profile desktop` 接入桌面版；`--version 0.1.0` 固定版本，`--version next` 安装预发布。
+- `--profile desktop` 接入桌面版；`--version 0.1.1` 固定版本，`--version next` 安装预发布。
 - 维护者推送 `v*` tag 后，`publish-npm.yml` 通过 npm Trusted Publishing（GitHub OIDC，无长期 token）构建并发布两个包并附带 Provenance（正式版 `latest`，预发布 `next`；可手动用 `dry_run` 演练、`verbose` 排障）。
 
 ## 配置变量

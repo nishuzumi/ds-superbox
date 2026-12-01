@@ -2,7 +2,7 @@
 
 All notable changes to `ds-superbox` (npm `ds-superbox`, `truebot`; GHCR `ds-superbox-hub`, `ds-superbox-sandbox`) are recorded here. Versions follow [SemVer](https://semver.org/).
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-01
 
 ### Changed
 
@@ -24,5 +24,5 @@ First public release.
 - npm `truebot` 0.1.0: VM console (VMs, templates, environment variables, LLM gateway, network rules, secrets, ports, network logs), PTY terminal, noVNC desktop, web previews and approval-gated `truebot_*` tools.
 - GHCR `ds-superbox-hub` and `ds-superbox-sandbox` `v0.1.0`, with a clone-free production Compose and gVisor installer.
 
-[0.1.1]: https://github.com/nishuzumi/ds-superbox/compare/v0.1.0...main
+[0.1.1]: https://github.com/nishuzumi/ds-superbox/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nishuzumi/ds-superbox/releases/tag/v0.1.0
