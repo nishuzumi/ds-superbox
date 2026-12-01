@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in ds-superbox or the truebot plugin does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems: use [private vulnerability reporting](https://github.com/nishuzumi/ds-superbox/security/advisories/new), not an issue. Remove tokens, keys and login URLs from anything you paste.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - ds-superbox (Superagent plugin)
+        - truebot (VM console plugin)
+        - Docker images / Compose deployment
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Plugin versions, DSH version (`dsh --version`), image tags
+      placeholder: ds-superbox 0.1.0, truebot 0.1.0, DSH 0.2.1-rc.5
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - GHCR images (docker-compose.release.yml)
+        - Built from source (docker compose up --build)
+        - dsh plugin add / install-dsh-plugin.sh
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: DSH or container logs (secrets removed)
+      render: text

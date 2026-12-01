@@ -1,6 +1,6 @@
 {
   "name": "truebot",
-  "author": "DeepSeek Harness Team <team@dsh.dev>",
+  "author": "nishuzumi <nishuzumi@users.noreply.github.com>",
   "version": "0.1.0",
   "license": "MIT",
   "repository": {
@@ -8,7 +8,9 @@
     "url": "https://github.com/nishuzumi/ds-superbox.git",
     "directory": "packages/dsh-truebot"
   },
-  "homepage": "https://github.com/nishuzumi/ds-superbox#readme",
+  "homepage": "https://github.com/nishuzumi/ds-superbox/tree/main/packages/dsh-truebot#readme",
+  "bugs": { "url": "https://github.com/nishuzumi/ds-superbox/issues" },
+  "keywords": ["dsh", "deepseek-harness", "dsh-plugin", "gvisor", "sandbox", "vm", "ai-agent", "zero-trust", "egress-gateway", "novnc"],
   "publishConfig": { "access": "public" },
   "description": "Manage truebot boxes (VMs), network rules, secrets, ports, and interactive PTY terminals from DSH",
   "type": "module",

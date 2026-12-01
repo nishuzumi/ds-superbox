@@ -17,6 +17,10 @@ on:
         description: Build and preview both npm publications
         type: boolean
         default: false
+      verbose:
+        description: Pass --loglevel verbose to npm (troubleshooting)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,50 +66,39 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm run build
       - name: Build Truebot
         working-directory: packages/dsh-truebot
+        run: ../../.github/scripts/prepare-truebot.sh && node_modules/.bin/tsdown
+      - name: Verify build artifacts
         run: |
-          client_deps=$(mktemp -d)
-          trap 'rm -rf "$client_deps" node_modules' EXIT
-          npm install --prefix "$client_deps" --no-audit --no-fund @xterm/addon-fit@0.11.0 @xterm/xterm@6.0.0 @novnc/novnc@1.5.0
-          mkdir node_modules
-          deps="$GITHUB_WORKSPACE/packages/dsh-superagent/node_modules"
-          ln -s "$deps/@deepseek-ai" "$deps/@types" "$deps/react" "$deps/react-dom" \
-            "$deps/zod" "$deps/tsdown" "$deps/typescript" "$client_deps/node_modules/@xterm" "$client_deps/node_modules/@novnc" node_modules/
-          "$deps/.bin/tsdown"
-      - name: Publish Superagent and Truebot
+          for dir in dsh-superagent dsh-truebot; do
+            for file in lib/index.js lib/index.d.ts lib/client.js; do
+              test -s "packages/$dir/$file" || { echo "::error::packages/$dir/$file is missing or empty"; exit 1; }
+            done
+            (cd "packages/$dir" && npm pack --dry-run >/dev/null)
+          done
+      - name: Publish Superagent and Truebot (Trusted Publishing)
         shell: bash
         env:
           DRY_RUN: ${{ inputs.dry_run }}
-          PUBLIC_REPOSITORY: ${{ github.event.repository.private == false }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERBOSE: ${{ inputs.verbose }}
         run: |
+          # npm authenticates through GitHub OIDC (Trusted Publishing); no token is read or written.
           args=(--access public --tag "$DIST_TAG")
-          if [[ "$DRY_RUN" == true ]]; then
-            unset NODE_AUTH_TOKEN
-            args+=(--dry-run)
-          else
-            if [[ -n "$NODE_AUTH_TOKEN" ]]; then
-              npmrc=$(mktemp)
-              trap 'rm -f "$npmrc"' EXIT
-              chmod 0600 "$npmrc"
-              printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$npmrc"
-              export NPM_CONFIG_USERCONFIG="$npmrc"
-            else
-              unset NODE_AUTH_TOKEN
-              echo 'Using npm Trusted Publishing. Configure this workflow as a trusted publisher on npm or add the NPM_TOKEN repository secret.'
-            fi
-            if [[ "$PUBLIC_REPOSITORY" == true ]]; then
-              args+=(--provenance)
-            fi
-          fi
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); else args+=(--provenance); fi
+          if [[ "$VERBOSE" == true ]]; then args+=(--loglevel verbose); fi
           for dir in dsh-superagent dsh-truebot; do
-            (
-              cd "packages/$dir"
-              pkg=$(node -p 'require("./package.json").name')
-              for file in lib/index.js lib/index.d.ts lib/client.js; do test -s "$file"; done
-              if [[ "$DRY_RUN" != true ]] && [[ $(npm view "$pkg@$VERSION" version 2>/dev/null) == "$VERSION" ]]; then
-                echo "$pkg@$VERSION already exists, skipping"
-              else
-                npm publish "${args[@]}"
+            pkg=$(node -p "require('./packages/$dir/package.json').name")
+            if [[ "$DRY_RUN" != true ]]; then
+              # A missing package is E404 and a missing version prints nothing; any other failure stops the release.
+              if published=$(npm view "$pkg@$VERSION" version 2>view.err); then
+                if [[ "$published" == "$VERSION" ]]; then
+                  echo "$pkg@$VERSION already exists, skipping"
+                  continue
+                fi
+              elif ! grep -q E404 view.err; then
+                cat view.err >&2
+                echo "::error::npm view $pkg@$VERSION failed"
+                exit 1
               fi
-            )
+            fi
+            (cd "packages/$dir" && npm publish "${args[@]}")
           done

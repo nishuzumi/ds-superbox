@@ -73,18 +73,24 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.1-rc.3
-git clone <this repository> dsh-superagent && cd dsh-superagent
-pnpm install && pnpm build
+npm install -g @deepseek-ai/dsh@0.2.1-rc.5
 dsh superagent --from-default-profile web --dump-config > /dev/null
-dsh plugin --profile superagent add "link:$PWD"
+dsh plugin --profile superagent add ds-superbox
 ```
 
-The pinned version above is public; other versions must satisfy `engines.dsh` in `package.json`.
-
-The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The fifth installs this bundle. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
+The first command installs DeepSeek Harness; other versions must satisfy `engines.dsh` in `package.json`. The second creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The third installs the published bundle from npm. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
 
 Run the profile-creation command only for a new installation. If the profile already exists, that command replaces it and deletes its `cordis.patch.yml`, including machine configuration. Do not use it for upgrades.
+
+### From source
+
+To run unreleased code, or to use the `scripts/dsh-superagent` helper of Start and stop, which exists only in a source checkout, build the bundle and install it as a link instead of the npm package:
+
+```sh
+git clone https://github.com/nishuzumi/ds-superbox.git && cd ds-superbox/packages/dsh-superagent
+pnpm install && pnpm run build
+dsh plugin --profile superagent add "link:$PWD"
+```
 
 ## Machine configuration
 
@@ -99,10 +105,14 @@ After the first start, edit machine limits in **Settings → Deployment** or the
 
 ## Start and stop
 
+From a source checkout (see Install), in `packages/dsh-superagent`:
+
 ```sh
 scripts/dsh-superagent start
 scripts/dsh-superagent status
 ```
+
+Without a checkout, run `dsh --profile superagent` under your own process manager, for example in a tmux session.
 
 `start` runs `dsh --profile superagent` in tmux session `dsh-superagent`, or `dsh-<profile>` for another profile. It waits up to one minute for the runtime to become ready or report a setup requirement. On a first run it prints the missing setup information. It refuses duplicate instances, including ones started outside this script.
 
@@ -248,8 +258,8 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 
 1. Wait until no Executor is in the middle of a turn.
 2. Back up `<stateDir>/orchestrator.sqlite`.
-3. Run `git pull && pnpm install && pnpm build`.
-4. Run `scripts/dsh-superagent restart` and inspect its status.
+3. With the npm package, run `dsh plugin --profile superagent add ds-superbox` again (add `--version <version>` to pin one). From source, run `git pull && pnpm install && pnpm run build` in `packages/dsh-superagent`.
+4. Restart the profile (`scripts/dsh-superagent restart` in a source checkout) and inspect its status.
 
 A restart ends running Assignments and starts replacements with recovery notes. Team text and overridden prompt parts are retained; parts without overrides follow the new defaults. Review parts marked **Default updated** after upgrading.
 

@@ -15,7 +15,7 @@ The setup follows [docs/000-philosophy.md](docs/000-philosophy.md): it takes as 
 
 ## 1. Probe
 
-Run from this checkout, once, and keep the result to yourself:
+Run from `packages/dsh-superagent` in a checkout of `https://github.com/nishuzumi/ds-superbox.git` (clone it first if the operator only has the npm package: `scripts/dsh-superagent` exists only in a checkout), once, and keep the result to yourself:
 
 ```sh
 node -v; pnpm -v; git --version; tmux -V; python3 --version; gh --version | head -1; dsh --version
@@ -65,7 +65,7 @@ Send one message, under 300 words: what will be installed, the accounts and CLIs
 ## 4. Execute
 
 1. **Operator steps first.** Read the Accounts section of `docs/006-deployment.md`, write the CLI wrappers yourself, then send one message with what only the operator can do: create the agent account and, with auto-merge, sign a CLI in as the account that enables it, accept the repository invitation as the agent account, run `auth login` for each wrapper, and for Feishu create and publish the bot app and run the `config init` command with its secret. Wait until the operator says it is done, then check each login with `<wrapper> api user --jq .login`.
-2. **Install and start.** Follow the Install, Machine configuration, and Start and stop sections of `docs/006-deployment.md`. Skip the `git clone` of this repository: you are in its checkout. Clone the repository of question 2 if question 7 asked for a new clone. With an existing profile, skip the `dsh superagent --from-default-profile` command, which would replace the profile and delete its `cordis.patch.yml`, and edit that file instead of replacing it.
+2. **Install and start.** Follow the Install, Machine configuration, and Start and stop sections of `docs/006-deployment.md`. Install the published `ds-superbox` package with `dsh plugin --profile superagent add ds-superbox`; use the From source steps only if the operator wants unreleased code, and skip their `git clone`: you are in a checkout already. Clone the repository of question 2 if question 7 asked for a new clone. With an existing profile, skip the `dsh superagent --from-default-profile` command, which would replace the profile and delete its `cordis.patch.yml`, and edit that file instead of replacing it.
 3. **Settings.** Save them through the Management API of `docs/006-deployment.md`, in this order: the `github` Source, the `feishu` Source if used, the `policy` block with the allowed lists (for Feishu, look up the chat ids with the bot's CLI first), and the `executor` block with a prepare command from the answer to question 7. Then save the prompts with the commit identity of question 8 and the auto-merge answer of question 9 in Delivery requirements. A save that returns `restarting: true` restarts dsh-superagent: wait until `scripts/dsh-superagent status` no longer exits 1 before the next request, and read the revisions again from `GET settings`.
 4. **Failures.** A refused save names the setup problem in its response body. Find it in the Troubleshooting table of `docs/006-deployment.md`, fix it, and continue. Ask the operator only for what you cannot fix yourself.
 

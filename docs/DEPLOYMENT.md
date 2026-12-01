@@ -20,8 +20,6 @@ gVisor 用用户态内核在 Agent 沙盒与 Linux 宿主机之间增加一层�
 
 ### Linux 三步启动（amd64 / arm64）
 
-> 若仓库或 GHCR 镜像仍为私有：下载文件请改用已登录的 GitHub CLI（例如 `gh api -H 'Accept: application/vnd.github.raw' repos/nishuzumi/ds-superbox/contents/deploy/install-gvisor.sh > install-gvisor.sh`），拉取镜像前先执行 `docker login ghcr.io`。
-
 1. 安装 Docker Engine 与 Compose，并确保当前用户可以运行 Docker。安装 `curl` 和 `zstd` 后注册 gVisor。可信内网体验可跳过 gVisor，在部署目录 `.env` 中设置 `TRUEBOT_RUNTIME=runc`。 [Docker 安装手册](https://docs.docker.com/engine/install/)
 
    ```sh
@@ -62,7 +60,15 @@ gVisor 用用户态内核在 Agent 沙盒与 Linux 宿主机之间增加一层�
 docker compose -f docker-compose.release.yml pull && docker compose -f docker-compose.release.yml up -d
 ```
 
-维护者发布稳定版本时运行 `git tag vX.Y.Z && git push origin vX.Y.Z`。工作流同时更新 `latest`，Truebot 镜像由其仓库独立发布。首次发布后，在 GitHub Packages 中将 `truebot-gateway`、`truebot-control`、`ds-superbox-hub` 和 `ds-superbox-sandbox` 这 4 个包设为 Public，以允许匿名拉取。
+维护者发布稳定版本时运行 `git tag vX.Y.Z && git push origin vX.Y.Z`。工作流同时更新 `latest`，Truebot 镜像由其仓库独立发布。4 个 GHCR 包均已公开，可匿名拉取，无需 `docker login`。
+
+### 版本兼容矩阵
+
+| ds-superbox（npm / `ds-superbox-*` 镜像） | truebot 插件（npm） | `truebot-control` / `truebot-gateway` 镜像 | DSH |
+| --- | --- | --- | --- |
+| `v0.1.x` | `0.1.0` | `v0.1.0` | `^0.2.1-alpha.2`（实测 `0.2.1-rc.5`） |
+
+`DS_SUPERBOX_TAG` 与 `TRUEBOT_TAG` 按同一行组合固定；未列出的组合未经验证。
 
 ## 方式二：从源码构建
 
@@ -83,7 +89,11 @@ docker compose up -d --build
 
 ## 方式三：接入已有 DSH 面板（`dsh plugin add`）
 
-无需克隆仓库。需要已安装的 DSH、Node.js 24 和 `pnpm`；桌面版请先退出应用，且以运行 DSH 的普通用户执行（勿用 `sudo`）。
+无需克隆仓库。前提：
+
+- 已安装 DSH 且版本满足 `^0.2.1-alpha.2`（推荐 `0.2.1-rc.5`）：用 `dsh --version` 检查，缺失时 `npm install -g @deepseek-ai/dsh@0.2.1-rc.5`。
+- Node.js 22.19+ 或 24+，以及 `pnpm`。
+- `--profile web` 写入浏览器版 profile（默认），`--profile desktop` 写入桌面版 profile；桌面版请先退出应用。以运行 DSH 的普通用户执行（勿用 `sudo`）。
 
 ```sh
 # 本机工作台
@@ -105,7 +115,7 @@ dsh plugin --profile web add truebot
 ```
 
 - `--profile desktop` 接入桌面版；`--version 0.1.0` 固定版本，`--version next` 安装预发布。
-- 维护者推送 `v*` tag 后，`publish-npm.yml` 自动构建并发布两个包（正式版 `latest`，预发布 `next`；可手动用 `dry_run` 演练）。首次发布新包需先配置 `NPM_TOKEN` 仓库 Secret（或本地首推建包），建包后可改用 npm Trusted Publishing（OIDC）。
+- 维护者推送 `v*` tag 后，`publish-npm.yml` 通过 npm Trusted Publishing（GitHub OIDC，无长期 token）构建并发布两个包并附带 Provenance（正式版 `latest`，预发布 `next`；可手动用 `dry_run` 演练、`verbose` 排障）。
 
 ## 配置变量
 
@@ -143,7 +153,7 @@ docker compose -f docker-compose.release.yml up -d --pull never --no-build
 
 | 现象 | 检查 |
 | --- | --- |
-| 镜像拉取失败 | 检查 `docker login ghcr.io`、包读取权限和两个镜像 tag。 |
+| 镜像拉取失败 | 镜像为公开匿名拉取：检查网络/代理、`GHCR_OWNER` 和两个镜像 tag 是否存在。 |
 | `unknown or invalid runtime name: runsc` | 用 `docker info --format '{{json .Runtimes}}'` 检查 runtime。既有实例还需核对持久化策略中的 runtime。 |
 | `gateway.ready: false` | 查看控制面与 `docker logs sa-gateway`，检查 TUN、网段冲突和宿主机防火墙权限。 |
 | Hub 无链接或拒绝 Host | 查看 Hub 日志，检查监听地址、端口与 `TRUSTED_HOSTS`，重启后读取最新链接。 |

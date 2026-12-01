@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/nishuzumi/ds-superbox/security/advisories/new
+    about: Report privately; do not open a public issue.
+  - name: Sandbox control plane or gateway (truebot)
+    url: https://github.com/nishuzumi/truebot/issues
+    about: Issues in sa-control, sa-netd, sa-inject or the truebot-control / truebot-gateway images.

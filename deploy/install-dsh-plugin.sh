@@ -18,7 +18,7 @@ HELP
 }
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-profile=web version= local_dir= data= with_truebot=false registry=
+profile=web version='' local_dir='' data='' with_truebot=false registry=''
 dsh_home=${DSH_HOME:-$HOME/.dsh}
 truebot_url=http://127.0.0.1:3200
 truebot_data=/var/lib/truebot

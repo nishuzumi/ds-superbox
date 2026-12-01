@@ -1,8 +1,43 @@
-# dsh-truebot (`0.1.0`)
+# truebot
 
-DeepSeek Harness（DSH）的 **VM 管理控制台与受限工具插件**，对接底层 `truebot` 控制面（`sa-control:1`），与 `dsh-superagent` 协同管理零挂载自包含 Minimal ACP 沙盒容器。
+[![npm](https://img.shields.io/npm/v/truebot)](https://www.npmjs.com/package/truebot) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/nishuzumi/ds-superbox/blob/main/LICENSE)
 
-## 核心能力
+**VM management console and approval-gated agent tools for [DeepSeek Harness](https://www.deepseek.com/en/harness/) (DSH).** Create, inspect and control gVisor sandbox VMs, network rules, secrets, ports, an LLM gateway and live PTY / noVNC sessions from the DSH sidebar.
+
+> **Which truebot?** This npm package `truebot` is the DSH **panel and tool plugin**. The gVisor sandbox control plane (`sa-control`) and zero-trust egress gateway it talks to live in [nishuzumi/truebot](https://github.com/nishuzumi/truebot) (images `truebot-control` / `truebot-gateway`).
+>
+> 中文：DSH 的「VM 管理」面板插件；底层沙盒控制面见 [nishuzumi/truebot](https://github.com/nishuzumi/truebot)。
+
+## Install
+
+Requires DSH `^0.2.1-alpha.2` (tested on `0.2.1-rc.5`) and a running `sa-control` on `http://127.0.0.1:3200` ([install it](https://github.com/nishuzumi/ds-superbox/blob/main/docs/DEPLOYMENT.md#仅安装-truebot)).
+
+```sh
+dsh plugin --profile web add truebot
+```
+
+The installer issues a scoped key and writes the configuration for you (put an admin token copy at `$DSH_HOME/superagent/secrets/truebot-admin.key` first, see [deployment](https://github.com/nishuzumi/ds-superbox/blob/main/docs/DEPLOYMENT.md#方式三接入已有-dsh-面板dsh-plugin-add)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/install-dsh-plugin.sh | sh -s -- --with-truebot
+```
+
+Manual configuration goes in the profile's `cordis.patch.yml` under the row id `dsh-truebot`:
+
+```yaml
+- id: dsh-truebot
+  config:
+    url: http://127.0.0.1:3200
+    keyFile: /path/to/dsh-truebot.key        # 0600, boxes-scope key for agent tools
+    panelKeyFile: /path/to/truebot-admin.key # 0600, admin key for the owner-only web console
+    grants: [models, control, github-push]
+    protect: []                              # containers listed read-only
+```
+
+Restart DSH and open **VM 管理** in the sidebar. Pair it with [`ds-superbox`](https://www.npmjs.com/package/ds-superbox) to run each Ticket in a sandbox VM.
+
+## Features (中文)
+
 
 - **左侧栏「VM 管理」八栏控制台**：
   - **VM 列表**：查看全部沙盒（含共享长驻 VM 与每工单临时 `eph-*` 筛选）、状态、镜像、出网授权、内存、Skills 管理、版本更新、启停/删除、**WebSocket xterm PTY 实时终端**与独立的单机 **「网络日志」** 页签。
@@ -28,21 +63,14 @@ DeepSeek Harness（DSH）的 **VM 管理控制台与受限工具插件**，对�
 - **面板鉴权与防 CSRF**：`/truebot/api/*` 强制登录态（`owner`）、同源校验与 `x-truebot-request: 1` 请求头；未登录返回 `401`，跨站或缺头返回 `403`。
 - **保护容器与脱敏**：`protect` 列表内的容器仅允许只读展示，API 与工具写操作一律返回 `403`；终端与日志中的 `?token=` 自动脱敏为 `<hidden>`。
 
-## 配置示例（`cordis.patch.yml`）
-
-```yaml
-- id: dsh-truebot
-  config:
-    url: http://127.0.0.1:3200
-    keyFile: /path/to/dsh-truebot.key   # 0600，仅当前 DSH 可读
-    grants: [models, control, github-push]
-    protect: []                         # 只列出、禁止变更的受保护容器名
-```
-
-## 开发与校验
+## Development (Monorepo)
 
 ```sh
 pnpm run typecheck && pnpm run test && pnpm run build
 ```
 
-客户端复用 `../dsh-superagent/src/client` 的基础控件与样式体系，需与 `dsh-superagent` 共处于同一 `packages/` 目录。
+The client reuses controls and styles from `../dsh-superagent/src/client`, so this package must sit next to `dsh-superagent` under `packages/` in [ds-superbox](https://github.com/nishuzumi/ds-superbox). See [CONTRIBUTING.md](https://github.com/nishuzumi/ds-superbox/blob/main/CONTRIBUTING.md).
+
+## License
+
+[MIT](https://github.com/nishuzumi/ds-superbox/blob/main/packages/dsh-truebot/LICENSE)

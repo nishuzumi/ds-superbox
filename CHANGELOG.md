@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to `ds-superbox` (npm `ds-superbox`, `truebot`; GHCR `ds-superbox-hub`, `ds-superbox-sandbox`) are recorded here. Versions follow [SemVer](https://semver.org/).
+
+## [0.1.1] - Unreleased
+
+### Changed
+
+- npm pages for `ds-superbox` and `truebot` rewritten in English with install commands, configuration and absolute documentation links.
+- Root README gains an English version, badges, Quickstart and a repository/image map; deployment guide drops private-registry steps and adds a version compatibility matrix.
+- `publish-npm.yml` publishes only through npm Trusted Publishing (OIDC) with provenance; `NPM_TOKEN` support removed, `verbose` input added.
+- Package metadata: author, `bugs`, per-package `homepage` and keywords; copyright holder is now `nishuzumi`.
+
+### Added
+
+- CI workflow for pull requests and `main`: typecheck, tests, build, pack preview, shell and YAML checks.
+- `SECURITY.md`, `CONTRIBUTING.md`, issue and pull request templates.
+
+## [0.1.0] - 2026-12-01
+
+First public release.
+
+- npm `ds-superbox` 0.1.0: Superagent plugin for DSH — multi-source intake (GitHub, Feishu, Telegram, local), ticket engine with mandates and user acceptance, Agent Team, layered memory, watchdog and sandbox dispatch.
+- npm `truebot` 0.1.0: VM console (VMs, templates, environment variables, LLM gateway, network rules, secrets, ports, network logs), PTY terminal, noVNC desktop, web previews and approval-gated `truebot_*` tools.
+- GHCR `ds-superbox-hub` and `ds-superbox-sandbox` `v0.1.0`, with a clone-free production Compose and gVisor installer.
+
+[0.1.1]: https://github.com/nishuzumi/ds-superbox/compare/v0.1.0...main
+[0.1.0]: https://github.com/nishuzumi/ds-superbox/releases/tag/v0.1.0

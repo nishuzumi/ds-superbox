@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pnpm
+        run: npm install --global pnpm@11.7.0
+      - name: Lint shell scripts
+        run: |
+          for file in deploy/*.sh .github/scripts/*.sh; do sh -n "$file"; done
+          shellcheck -S warning deploy/*.sh .github/scripts/*.sh
+      - name: Validate YAML
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          files = glob.glob('.github/**/*.yml', recursive=True) + glob.glob('deploy/*.yml') + ['docker-compose.yml']
+          for path in files:
+              with open(path) as f:
+                  yaml.safe_load(f)
+              print('ok', path)
+          PY
+      - name: Superagent install
+        working-directory: packages/dsh-superagent
+        run: pnpm install --frozen-lockfile
+      - name: Superagent typecheck
+        working-directory: packages/dsh-superagent
+        run: pnpm run typecheck
+      - name: Superagent test
+        working-directory: packages/dsh-superagent
+        run: pnpm run test
+      - name: Superagent build
+        working-directory: packages/dsh-superagent
+        run: pnpm run build
+      - name: Truebot dependencies
+        run: .github/scripts/prepare-truebot.sh
+      - name: Truebot typecheck
+        working-directory: packages/dsh-truebot
+        run: node_modules/.bin/tsc --noEmit
+      - name: Truebot test
+        working-directory: packages/dsh-truebot
+        run: node_modules/.bin/vitest run
+      - name: Truebot build
+        working-directory: packages/dsh-truebot
+        run: node_modules/.bin/tsdown
+      - name: Pack preview
+        run: for dir in dsh-superagent dsh-truebot; do (cd "packages/$dir" && npm pack --dry-run >/dev/null); done
