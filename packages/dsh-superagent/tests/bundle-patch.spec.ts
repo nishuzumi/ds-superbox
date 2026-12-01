@@ -113,3 +113,10 @@ it('defines the template builder preset with zero host shell or host filesystem 
     expect(names, name).not.toContain(name)
   }
 })
+
+it('registers its client bundle loader id under the package.json name', async () => {
+  const { name } = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { name: string }
+  const { default: configs } = await import('../tsdown.config.ts') as { default: Array<{ outputOptions?: { banner?: string } }> }
+  const clientConfig = configs.find(config => config.outputOptions?.banner)
+  expect(clientConfig?.outputOptions?.banner).toContain(`window.__ModuleLoader__.load({ id: ${JSON.stringify(name)},`)
+})

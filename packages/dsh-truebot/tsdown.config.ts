@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { defineConfig } from 'tsdown'
 
+const { name: packageName } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { name: string }
+
 const raw = {
   name: 'raw',
   resolveId(source: string, importer?: string) {
@@ -38,7 +40,7 @@ export default defineConfig([
     deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'] },
     outputOptions: {
       entryFileNames: 'client.js',
-      banner: 'window.__ModuleLoader__.load({ id: "dsh-truebot", factory: (require) => {',
+      banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(packageName)}, factory: (require) => {`,
       footer: 'return module.exports; } });',
       intro: 'var module = { exports: {} }; var exports = module.exports;',
       // One file for the ModuleLoader: the lazily imported noVNC client is inlined, not split into a chunk it cannot fetch.

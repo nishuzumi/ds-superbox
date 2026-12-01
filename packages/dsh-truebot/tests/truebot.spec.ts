@@ -890,6 +890,15 @@ describe('dsh-truebot', () => {
     expect(clientSrc).toContain('网关透明网络 / CA 注入')
     expect(templatesSrc).toContain('零宿主机文件挂载 · 网关透明代注入 GitHub 权限，明文 Token 不进容器')
   })
+
+  it('registers its client bundle loader id and cordis patch under the package.json name', async () => {
+    const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { name: string }
+    const patch = readFileSync(join(import.meta.dirname, '..', 'cordis.patch.yml'), 'utf8')
+    const { default: configs } = await import('../tsdown.config.ts') as { default: Array<{ outputOptions?: { banner?: string } }> }
+    const clientConfig = configs.find(config => config.outputOptions?.banner)
+    expect(patch).toMatch(new RegExp(`^\\s+name:\\s+${pkg.name}\\s*$`, 'm'))
+    expect(clientConfig?.outputOptions?.banner).toContain(`window.__ModuleLoader__.load({ id: ${JSON.stringify(pkg.name)},`)
+  })
 })
 
 describe('filterRecommendedAllow', () => {
