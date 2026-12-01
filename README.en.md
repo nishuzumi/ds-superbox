@@ -52,7 +52,7 @@ flowchart LR
   S[GitHub / Feishu / Telegram / local tasks] --> H[ds-superbox Hub<br/>manager · tickets · Agent Team]
   H -->|truebot plugin · boxes scope key| C[truebot-control<br/>sa-control :3200]
   C --> V[gVisor sandbox VM<br/>ds-superbox-sandbox]
-  V -->|全部出站| W[truebot-gateway<br/>allowlist + key injection]
+  V -->|all egress| W[truebot-gateway<br/>allowlist + key injection]
   W --> I[GitHub / LLM / package mirrors]
 ```
 
