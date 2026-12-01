@@ -3,21 +3,21 @@
 # refuses to start without stateDir.
 - insert:
     - id: dsh-superagent
-      name: dsh-superagent
+      name: ds-superbox
     - id: dsh-superagent-github
-      name: dsh-superagent/github-watch
+      name: ds-superbox/github-watch
     # Optional Feishu Source; off by default until enabled in Settings -> Source.
     - id: dsh-superagent-feishu
-      name: dsh-superagent/feishu-watch
+      name: ds-superbox/feishu-watch
     # Optional Telegram Source; off by default until enabled in Settings -> Source.
     - id: dsh-superagent-telegram
-      name: dsh-superagent/telegram-watch
+      name: ds-superbox/telegram-watch
     # Local tasks submitted in the panel or over its HTTP routes; needs neither GitHub nor Feishu.
     - id: dsh-superagent-local
-      name: dsh-superagent/local-watch
+      name: ds-superbox/local-watch
     # Requests a person queues into the main Session (chat-watch); steered messages stay corrections of the running turn.
     - id: dsh-superagent-chat
-      name: dsh-superagent/chat-watch
+      name: ds-superbox/chat-watch
     # The agent preset of every Executor Session (WORKER_PRESET in src/app/sessions.ts); the main Session has its own, below.
     # It is DSH's `standard` preset with only what a worker needs, and a shell whose foreground command moves to a background job
     # after 5 seconds, so a long command does not hold back a person's message, which the Session takes at its next step. Left

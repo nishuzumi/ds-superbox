@@ -97,9 +97,10 @@ jobs:
               args+=(--provenance)
             fi
           fi
-          for pkg in dsh-superagent dsh-truebot; do
+          for dir in dsh-superagent dsh-truebot; do
             (
-              cd "packages/$pkg"
+              cd "packages/$dir"
+              pkg=$(node -p 'require("./package.json").name')
               for file in lib/index.js lib/index.d.ts lib/client.js; do test -s "$file"; done
               if [[ "$DRY_RUN" != true ]] && [[ $(npm view "$pkg@$VERSION" version 2>/dev/null) == "$VERSION" ]]; then
                 echo "$pkg@$VERSION already exists, skipping"

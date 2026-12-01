@@ -56,10 +56,6 @@ export DSH_HOME
 if [ -z "$data" ]; then
   data=$DSH_HOME/superagent
 fi
-if [ -n "$registry" ]; then
-  npm_config_registry=$registry
-  export npm_config_registry
-fi
 if [ -n "$local_dir" ]; then
   local_dir=$(CDPATH='' cd -- "$local_dir" && pwd -P)
 fi
@@ -78,11 +74,14 @@ package_spec() {
   fi
 }
 
-superagent_spec=$(package_spec dsh-superagent)
+superagent_spec=$(package_spec ds-superbox)
 set -- "$superagent_spec"
 if [ "$with_truebot" = true ]; then
-  truebot_spec=$(package_spec dsh-truebot)
+  truebot_spec=$(package_spec truebot)
   set -- "$@" "$truebot_spec"
+fi
+if [ -n "$registry" ]; then
+  set -- "$@" "--registry=$registry"
 fi
 dsh plugin --profile "$profile" add "$@"
 
@@ -95,7 +94,7 @@ import { dirname, join, resolve } from 'node:path';
 const [profile, data, withTruebot, truebotUrl, truebotData] = process.argv.slice(2);
 const home = process.env.DSH_HOME;
 const profileDir = join(home, 'profiles', profile);
-const superagent = join(profileDir, 'node_modules', 'dsh-superagent');
+const superagent = join(profileDir, 'node_modules', 'ds-superbox');
 const { isMap, isSeq, parseDocument } = createRequire(join(superagent, 'package.json'))('yaml');
 const dataDir = resolve(data);
 const stateDir = withTruebot === 'true' ? join(dataDir, 'hub-state') : dataDir;

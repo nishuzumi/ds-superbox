@@ -4,7 +4,7 @@ umask 077
 exec node --input-type=module - "$@" <<'JS'
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
@@ -83,12 +83,13 @@ seed(vmHost, {
   image: 'sa-repo:0', memoryMB: 4096,
 });
 const baseBundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'];
-const bundles = [...baseBundles, 'dsh-superagent', 'dsh-truebot'];
-seed(join(profile, 'package.json'), { name: 'dsh-profile-web', private: true, dsh: { profile: { bundles } } });
+const renamedBundles = new Map([['dsh-superagent', 'ds-superbox'], ['dsh-truebot', 'truebot']]);
+const bundles = [...baseBundles, ...renamedBundles.values()];
+const manifestPath = join(profile, 'package.json');
 seed(join(profile, 'cordis.yml'), []);
 const modules = join(profile, 'node_modules');
 mkdirSync(join(modules, '@deepseek-ai'), { recursive: true });
-for (const [name, target] of [...baseBundles.map(name => [name, join(runtime, name)]), ['dsh-superagent', superagent], ['dsh-truebot', panel]]) {
+for (const [name, target] of [...baseBundles.map(name => [name, join(runtime, name)]), ['ds-superbox', superagent], ['truebot', panel]]) {
   const link = join(modules, name), temp = `${link}.${randomBytes(6).toString('hex')}`;
   try {
     symlinkSync(target, temp, 'dir');
@@ -96,6 +97,17 @@ for (const [name, target] of [...baseBundles.map(name => [name, join(runtime, na
   } finally {
     rmSync(temp, { force: true });
   }
+}
+seed(manifestPath, { name: 'dsh-profile-web', private: true, dsh: { profile: { bundles } } });
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+const installedBundles = manifest.dsh?.profile?.bundles;
+if (Array.isArray(installedBundles) && installedBundles.some(name => renamedBundles.has(name))) {
+  manifest.dsh.profile.bundles = [...new Set(installedBundles.map(name => renamedBundles.get(name) ?? name))];
+  write(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+for (const name of renamedBundles.keys()) {
+  const link = join(modules, name);
+  if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(link);
 }
 const patches = [
   { id: 'dsh-superagent', config: { stateDir, vmHost } },

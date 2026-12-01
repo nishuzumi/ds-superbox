@@ -34,11 +34,13 @@
 
 ## 仓库结构
 
-| 路径 | 版本 | 职责 |
-| :--- | :--- | :--- |
-| [`packages/dsh-superagent`](packages/dsh-superagent) | `0.1.0` | Hub 组织编排插件（全渠道接入、工单引擎、Agent Team、自主记忆、Watchdog 与沙盒调度；详见 [功能与使用文档](docs/FEATURES.md)） |
-| [`packages/dsh-truebot`](packages/dsh-truebot) | `0.1.0` | 「VM 管理」8 栏控制台（VM / 模版 / 环境变量 / LLM 网关 / 网络规则 / 密钥 / 端口 / 网络日志）、PTY / noVNC 桌面与 `truebot_*` 审批工具 |
-| [`deploy/`](deploy) | — | Hub 与沙盒基础镜像 `Dockerfile`、一键装 gVisor 脚本与免克隆生产 Compose |
+| 路径 | npm 包 | 版本 | 职责 |
+| :--- | :--- | :--- | :--- |
+| [`packages/dsh-superagent`](packages/dsh-superagent) | `ds-superbox` | `0.1.0` | Hub 组织编排插件（全渠道接入、工单引擎、Agent Team、自主记忆、Watchdog 与沙盒调度；详见 [功能与使用文档](docs/FEATURES.md)） |
+| [`packages/dsh-truebot`](packages/dsh-truebot) | `truebot` | `0.1.0` | 「VM 管理」8 栏控制台（VM / 模版 / 环境变量 / LLM 网关 / 网络规则 / 密钥 / 端口 / 网络日志）、PTY / noVNC 桌面与 `truebot_*` 审批工具 |
+| [`deploy/`](deploy) | — | — | Hub 与沙盒基础镜像 `Dockerfile`、一键装 gVisor 脚本与免克隆生产 Compose |
+
+已有 DSH 面板可直接安装 `dsh plugin --profile web add ds-superbox`，需要 VM 管理时再运行 `dsh plugin --profile web add truebot`。配置步骤见 [安装部署指南](docs/DEPLOYMENT.md#方式三接入已有-dsh-面板dsh-plugin-add)。
 
 ## 为什么选择 gVisor（`runsc`）沙盒
 
@@ -50,8 +52,8 @@
 ## 开发与校验
 
 ```sh
-pnpm --filter dsh-superagent run check
-pnpm --filter dsh-truebot run typecheck && pnpm --filter dsh-truebot run test && pnpm --filter dsh-truebot run build
+pnpm -C packages/dsh-superagent run check
+pnpm -C packages/dsh-truebot run check
 ```
 
 本仓库不保存任何明文凭据：运行期密钥全部通过 DSH 凭据中心（`0600`）或宿主机受控文件读取，沙盒内零密钥落盘。

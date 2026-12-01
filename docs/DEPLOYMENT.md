@@ -100,7 +100,8 @@ curl -fsSL https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/i
 只安装插件也可以直接用 DSH 原生命令（首次启动前在 profile 的 `cordis.patch.yml` 中为 `dsh-superagent` 设置可写的绝对路径 `stateDir`）：
 
 ```sh
-dsh plugin --profile web add dsh-superagent
+dsh plugin --profile web add ds-superbox
+dsh plugin --profile web add truebot
 ```
 
 - `--profile desktop` 接入桌面版；`--version 0.1.0` 固定版本，`--version next` 安装预发布。
