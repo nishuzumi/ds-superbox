@@ -24,43 +24,27 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: Install npm and pnpm
-        run: npm install --global npm@^11.6.2 pnpm@11.7.0
+        run: npm install --global npm@11.21.3 pnpm@11.7.0
       - name: Resolve npm version and dist-tag
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_DIST_TAG: ${{ inputs.dist_tag }}
-        run: |
-          node --input-type=module <<'JS'
-          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-          const env = process.env;
-          const paths = ['dsh-superagent', 'dsh-truebot'].map(name => `packages/${name}/package.json`);
-          const manifests = paths.map(path => JSON.parse(readFileSync(path, 'utf8')));
-          const selected = env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME.replace(/^v/, '') : manifests[0].version;
-          const version = env.INPUT_VERSION || selected;
-          const semver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-          const match = semver.exec(version);
-          if (!match || match[0] !== version || match[4]?.split('.').some(id => /^0[0-9]+$/.test(id))) {
-            throw new Error('Expected a SemVer without build metadata, such as 1.2.3 or 1.2.3-rc.1');
-          }
-          const requested = env.INPUT_DIST_TAG || 'auto';
-          if (!['auto', 'latest', 'next'].includes(requested)) throw new Error('Invalid npm dist-tag');
-          const tag = requested === 'auto' ? (match[4] ? 'next' : 'latest') : requested;
-          for (const [i, path] of paths.entries()) {
-            writeFileSync(path, `${JSON.stringify({ ...manifests[i], version }, null, 2)}\n`);
-          }
-          appendFileSync(env.GITHUB_ENV, `VERSION=${version}\nDIST_TAG=${tag}\n`);
-          JS
+        run: node .github/scripts/resolve-version.mjs
       - name: Build Superagent
         working-directory: packages/dsh-superagent
         run: pnpm install --frozen-lockfile && pnpm run build

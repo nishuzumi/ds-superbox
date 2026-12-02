@@ -2,6 +2,11 @@
 
 All notable changes to `ds-superbox` (npm `ds-superbox`, `truebot`; GHCR `ds-superbox-hub`, `ds-superbox-sandbox`) are recorded here. Versions follow [SemVer](https://semver.org/).
 
+## Unreleased
+
+- Pin GitHub Actions to commit SHAs, scope write permissions to publishing jobs, and check for Action updates weekly with Dependabot.
+- Cache pnpm dependencies in CI and let manual GitHub releases use revised changelog entries from the selected branch.
+
 ## [0.1.1] - 2026-12-01
 
 ### Changed
