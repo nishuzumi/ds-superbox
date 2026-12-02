@@ -43,6 +43,7 @@ function fixture() {
       const script = String(body.cmd[2])
       if (script.startsWith('for p in ')) { state.restartCount++; stdout = 'dsh ended' }
       else stdout = execFileSync('sh', ['-c', script
+        .replace('/usr/bin/node', process.execPath)
         .replace('/home/ubuntu/.dsh/profiles/acp/cordis.patch.yml', join(dir, 'cordis.patch.yml'))
         .replace('/home/ubuntu/.superagent/bundle/lib/web-search.js', join(dir, 'web-search.js'))], { encoding: 'utf8' })
       return Response.json({ stdout, exitCode: 0 })
