@@ -11,6 +11,7 @@ import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, errorText, healthText, localized, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, SetupMessage, StatusHead, When } from './widgets.tsx'
+import { XAccountBar } from './x-account.tsx'
 import { XDraftList } from './x-drafts.tsx'
 
 type CredentialKind = 'telegram' | 'github'
@@ -1194,7 +1195,7 @@ function SourceDetail({ source, status, tab, onSaved }: {
     <SourceHealthStrip source={source} status={status} />
     <SegmentedControl className="dt-source-tabs" label={localized(t, source.title)} options={tabs} value={tab}
       onChange={next => navigate(sourceRoute(source.id, next), true)} />
-    <div hidden={tab !== 'config'}><SourceCard source={source} onSaved={onSaved} />
+    <div hidden={tab !== 'config'}>{source.id === 'x' && source.installed && <XAccountBar />}<SourceCard source={source} onSaved={onSaved} />
       {source.id === 'x' && <section className="dt-x-pending" data-x-pending-drafts="">
         <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>
         <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} />

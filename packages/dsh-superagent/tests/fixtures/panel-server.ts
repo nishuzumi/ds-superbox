@@ -135,6 +135,8 @@ export interface PanelServer {
   failing: Extract<Problem, { kind: 'outgoing' }>['outgoing'][]
   xDrafts: XDraft[]
   xAccount?: XAccountProfile
+  /** X cookies injected by environment variables: configured but not writable, so the panel cannot clear them. */
+  xEnvCredentials?: boolean
   /** Refusal the next `POST x/drafts/:id/send` answers with, then cleared. */
   xSendRefusal?: { status: 409 | 429; error: string }
 }
@@ -452,8 +454,9 @@ function stopWebhookFixture() {
 
 function describeFakeXCredential(): XCredentialView {
   const { authTokenRef, ct0Ref } = XConfigSchema.parse(server.settings.sources.x?.config ?? {})
-  const { xAccount } = server
-  const status = { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
+  const { xAccount, xEnvCredentials } = server
+  const status = xEnvCredentials ? { configured: true, writable: false, source: 'env' as const }
+    : { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
   return { configured: status.configured, authToken: { ref: authTokenRef, ...status }, ct0: { ref: ct0Ref, ...status },
     ...(xAccount ? { account: xAccount } : {}) }
 }
@@ -499,8 +502,9 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
     return describeFakeXCredential()
   } },
   'POST credentials/x/verify': { answer: () => {
-    if (!server.xAccount) return refuse(400, 'Configure both X cookies first')
-    server.xAccount = { ...server.xAccount, checkedAt: new Date().toISOString() }
+    if (!server.xAccount && !server.xEnvCredentials) return refuse(400, 'Configure both X cookies first')
+    server.xAccount = { handle: 'agent', userId: '123', isBlueVerified: true, maxReplyLength: 4000, ...server.xAccount,
+      checkedAt: new Date().toISOString() }
     return describeFakeXCredential()
   } },
   'DELETE credentials/x': { answer: () => {

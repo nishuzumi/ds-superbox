@@ -8,6 +8,7 @@ import { usePanel, usePanelData } from './provider.tsx'
 import { errorText, type T } from './text.ts'
 import { ExternalLink, Hint, When } from './widgets.tsx'
 
+/** Reply limit for X accounts not yet checked; a checked X Premium account raises it via `state.xMaxReplyLength`. */
 export const X_REPLY_LIMIT = 280
 const X_STATUS_URL = /^https:\/\/(?:x|twitter)\.com\/(?:i|[A-Za-z0-9_]{1,15})\/status\/\d+$/
 /** Weighted length as X counts it, mirroring the server's truncation rule (`src/sources/x.ts`): CJK and other wide characters count 2. */
@@ -29,12 +30,13 @@ function draftError(t: T, failure: unknown): string {
 
 function XDraftItem({ draft, onChanged }: { draft: XDraft; onChanged: () => Promise<void> }) {
   const { t, call, notify } = usePanel()
+  const limit = usePanelData().state?.xMaxReplyLength ?? X_REPLY_LIMIT
   const [text, setText] = useState(draft.text)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [error, setError] = useState<string>()
   const length = xTextLength(text)
-  const over = length > X_REPLY_LIMIT
+  const over = length > limit
   const act = async (action: 'send' | 'discard') => {
     if (busyRef.current) return
     busyRef.current = true
@@ -68,8 +70,8 @@ function XDraftItem({ draft, onChanged }: { draft: XDraft; onChanged: () => Prom
       <TextArea rows={4} value={text} disabled={busy} aria-label={t('xDrafts.textLabel', { handle: draft.authorHandle })}
         onChange={event => { setText(event.target.value); if (error) setError(undefined) }} />
       <div className="dt-x-draft-foot">
-        <span className="dt-x-draft-count" data-over={over ? '' : undefined} aria-live="polite">{`${length} / ${X_REPLY_LIMIT}`}</span>
-        {over && <span className="dt-x-draft-over">{t('xDrafts.tooLong')}</span>}
+        <span className="dt-x-draft-count" data-over={over ? '' : undefined} aria-live="polite">{`${length} / ${limit}`}</span>
+        {over && <span className="dt-x-draft-over">{t('xDrafts.tooLong', { limit })}</span>}
         <span className="dt-x-draft-actions">
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => { void act('discard') }}>{t('xDrafts.discard')}</Button>
           <Button variant="primary" size="sm" disabled={busy || over || !text.trim()} onClick={() => { void act('send') }}>

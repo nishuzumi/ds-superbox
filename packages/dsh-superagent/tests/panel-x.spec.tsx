@@ -6,7 +6,7 @@ import { zh } from '../src/client/locales.ts'
 import { xStatusUrl, xTextLength } from '../src/client/x-drafts.tsx'
 import type { SourceKind } from '../src/sources/kind.ts'
 import { xKind } from '../src/x-watch.ts'
-import { usePanel, mount, all, at, click, type, openSource } from './fixtures/panel.tsx'
+import { usePanel, mount, remount, all, at, click, type, openSource } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
 
 usePanel()
@@ -55,7 +55,7 @@ it('keeps the X kanban card to a tag, and reviews, edits and sends its reply dra
   await type(area, '长'.repeat(141))
   expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe('282 / 280')
   expect(item.querySelector('.dt-x-draft-count')?.hasAttribute('data-over')).toBe(true)
-  expect(item.textContent).toContain(zh['xDrafts.tooLong'])
+  expect(item.textContent).toContain('超出 280 字上限')
   expect(button(item, zh['xDrafts.send']).disabled).toBe(true)
 
   await type(area, '谢谢，已修复')
@@ -105,4 +105,101 @@ it('badges pending drafts on the X Source row and reviews them on the X detail p
   expect(server.xDrafts[0]!.status).toBe('sent')
   await click(zh['sourceBack'])
   expect(document.querySelector('[data-source-row="x"] [data-x-pending]')).toBeNull()
+})
+
+const installX = () => { server.kinds.push(xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind) }
+const bar = () => document.querySelector<HTMLElement>('[data-x-account]')!
+const credentialWrites = () => server.requests.filter(request => request.path === 'credentials/x' && request.method === 'PUT')
+
+it('logs in to X from the guided dialog by pasting a cURL, detecting both cookies without echoing them', async () => {
+  installX()
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  expect(bar().dataset.xAccount).toBe('none')
+  expect(bar().querySelectorAll('input, textarea')).toHaveLength(0)
+  await click(button(bar(), zh['xLogin.login']))
+  expect(all('[data-x-login-steps] > li')).toHaveLength(3)
+  expect(dialog().textContent).toContain('Copy as cURL')
+  const submit = () => button(dialog(), zh['xLogin.submit'])
+  expect(submit().disabled).toBe(true)
+  const area = dialog().querySelector('textarea')!
+  await type(area, "curl 'https://x.com/i/api' -b 'auth_token=secretA1; lang=en'")
+  expect(dialog().querySelector('[data-x-detect="auth_token"]')?.hasAttribute('data-found')).toBe(true)
+  expect(dialog().querySelector('[data-x-detect="ct0"]')?.hasAttribute('data-found')).toBe(false)
+  expect(submit().disabled).toBe(true)
+  const raw = "curl 'https://x.com/i/api' -b 'auth_token=secretA1; ct0=csrfB2; lang=en'"
+  await type(area, raw)
+  expect(dialog().querySelector('[data-x-detect="ct0"]')?.textContent).toBe('✓ 已识别 ct0')
+  expect(dialog().querySelector('.dt-x-login-detect')?.textContent).not.toContain('secretA1')
+  await click(submit())
+  expect(credentialWrites().at(-1)?.body).toEqual({ rawCookie: raw })
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(bar().dataset.xAccount).toBe('account')
+  expect(bar().textContent).toContain('@agent')
+  expect(bar().querySelector('[data-x-limit]')?.textContent).toBe('普通账号 · 自动上限 280')
+  expect(bar().textContent).not.toContain('secretA1')
+})
+
+it('logs in with the two write-only fields, re-checks to Premium, and logs out after confirming', async () => {
+  installX()
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  await click(button(bar(), zh['xLogin.login']))
+  await click(button(dialog(), zh['xLogin.modeManual']))
+  const [token, ct0] = [...dialog().querySelectorAll<HTMLInputElement>('input')]
+  expect([token!.type, ct0!.type]).toEqual(['password', 'password'])
+  await type(token!, ' tok ')
+  expect(button(dialog(), zh['xLogin.submit']).disabled).toBe(true)
+  await type(ct0!, 'csrf')
+  await click(button(dialog(), zh['xLogin.submit']))
+  expect(credentialWrites().at(-1)?.body).toEqual({ authToken: 'tok', ct0: 'csrf' })
+
+  server.xAccount = { ...server.xAccount!, isBlueVerified: true, maxReplyLength: 4000 }
+  await click(button(bar(), zh['xLogin.recheck']))
+  expect(server.requests.some(request => request.path === 'credentials/x/verify' && request.method === 'POST')).toBe(true)
+  expect(bar().querySelector('[data-x-limit]')?.textContent).toBe('X Premium · 自动上限 4,000')
+
+  await click(button(bar(), zh['xLogin.logout']))
+  expect(dialog().textContent).toContain(zh['xLogin.logoutMessage'])
+  await click(button(dialog(), zh.confirm))
+  expect(server.xAccount).toBeUndefined()
+  expect(bar().dataset.xAccount).toBe('none')
+})
+
+it('verifies environment-provided X cookies but cannot log them out', async () => {
+  installX()
+  server.xEnvCredentials = true
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  expect(bar().dataset.xAccount).toBe('configured')
+  expect(button(bar(), zh['xLogin.logout'])).toBeUndefined()
+  expect(bar().querySelector('.dt-hint')?.textContent).toContain('X_AUTH_TOKEN')
+  await click(button(bar(), zh['xLogin.verify']))
+  expect(bar().dataset.xAccount).toBe('account')
+  expect(button(bar(), zh['xLogin.logout'])).toBeUndefined()
+})
+
+it('sizes reply drafts to the logged-in account limit', async () => {
+  xTask()
+  const text = 'a'.repeat(296)
+  server.xDrafts = [xDraft('d5', { text })]
+  server.xAccount = { handle: 'agent', userId: '1', isBlueVerified: true, maxReplyLength: 4000, checkedAt: '2026-12-03T10:00:00.000Z' }
+  await mount()
+  await click(zh['tab.local'])
+  await click(document.querySelector<HTMLElement>('[data-task-key="ticket:tx"]')!)
+  let item = dialog().querySelector<HTMLElement>('[data-x-draft="d5"]')!
+  expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe('296 / 4000')
+  expect(button(item, zh['xDrafts.send']).disabled).toBe(false)
+
+  server.xAccount = { ...server.xAccount, isBlueVerified: false, maxReplyLength: 280 }
+  await remount()
+  await click(zh['tab.local'])
+  await click(document.querySelector<HTMLElement>('[data-task-key="ticket:tx"]')!)
+  item = dialog().querySelector<HTMLElement>('[data-x-draft="d5"]')!
+  expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe('296 / 280')
+  expect(item.textContent).toContain('超出 280 字上限')
+  expect(button(item, zh['xDrafts.send']).disabled).toBe(true)
 })
