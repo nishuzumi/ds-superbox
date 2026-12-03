@@ -274,7 +274,8 @@ it('returns 404 for the removed VM dependency installation route and requires ow
 it('manages X credentials through owner-only same-origin routes and keeps the account limit in state', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'http-x-'))
   const store = new Store(join(dir, 'test.sqlite'))
-  const cli = join(dir, 'bird')
+  const cli = join(dir, 'twitter')
+  const modeFile = join(dir, 'verified.json')
   const saved = new Map<string, string>()
   const native = {
     resolve: async (ref: string) => saved.get(ref),
@@ -290,18 +291,19 @@ it('manages X credentials through owner-only same-origin routes and keeps the ac
   credentials.subscribe(wakes)
   const auth = 'test-session-cookie', csrf = 'test-csrf-cookie', invalid = 'test-x-rejection'
   const owner = { cookie: 'owner' }
-  let premium: boolean | 'offline' = true
-  const lookup = vi.fn(async (_url: string, options: RequestInit) => {
-    expect(options.headers).toMatchObject({ 'x-csrf-token': expect.any(String), cookie: expect.stringContaining('auth_token=') })
-    if (premium === 'offline') throw new Error(`upstream included ${auth}`)
-    return Response.json({ ext_is_blue_verified: premium })
-  })
+  const fetchMock = vi.fn()
   try {
-    vi.stubGlobal('fetch', lookup)
+    vi.stubGlobal('fetch', fetchMock)
+    writeFileSync(modeFile, JSON.stringify({ verified: true }))
     writeFileSync(cli, `#!${process.execPath}
-if (process.argv.slice(2).join(' ') !== 'whoami --plain') process.exit(1)
-if (process.env.AUTH_TOKEN === ${JSON.stringify(invalid)}) { console.error(process.env.AUTH_TOKEN, process.env.CT0); process.exit(1) }
-console.log('user: @TestAccount\\nuser_id: 123')
+const fs = require('node:fs')
+if (process.argv.slice(2).join(' ') !== 'whoami --json') process.exit(1)
+if (process.env.TWITTER_AUTH_TOKEN === ${JSON.stringify(invalid)}) {
+  console.log(JSON.stringify({ ok: false, schema_version: '1', error: { code: 'not_authenticated', message: process.env.TWITTER_AUTH_TOKEN + ' ' + process.env.TWITTER_CT0 } }))
+  process.exit(1)
+}
+const { verified } = JSON.parse(fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8'))
+console.log(JSON.stringify({ ok: true, schema_version: '1', data: { user: { id: '123', username: 'TestAccount', screenName: 'TestAccount', verified } } }))
 `, { mode: 0o700 })
     store.saveSettings({ sources: { x: { enabled: false, config: { cli, authTokenRef: 'TEST_AUTH', ct0Ref: 'TEST_CSRF' } } } })
     const limit = { get: () => 1 }
@@ -332,7 +334,7 @@ console.log('user: @TestAccount\\nuser_id: 123')
       handle: 'TestAccount', userId: '123', isBlueVerified: true, maxReplyLength: 4000, checkedAt: expect.any(String) } } })
     expect(await request('GET', endpoint, undefined, owner)).toEqual(configured)
     expect((await request('GET', 'state', undefined, owner)).body.xMaxReplyLength).toBe(4000)
-    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
     for (const secret of [auth, csrf]) {
       expect(JSON.stringify(configured)).not.toContain(secret)
       expect(JSON.stringify(store.db.prepare('SELECT value FROM kv').all())).not.toContain(secret)
@@ -342,11 +344,9 @@ console.log('user: @TestAccount\\nuser_id: 123')
     expect(writeFailure).toEqual({ status: 502, body: { error: 'X credentials are unavailable' } })
     expect(saved).toEqual(new Map([['TEST_AUTH', auth], ['TEST_CSRF', csrf]]))
     expect(await request('GET', endpoint, undefined, owner)).toEqual(configured)
-    for (const probe of [false, 'offline'] as const) {
-      premium = probe
-      expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 200, body: { account: {
-        isBlueVerified: false, maxReplyLength: 280 } } })
-    }
+    writeFileSync(modeFile, JSON.stringify({ verified: false }))
+    expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 200, body: { account: {
+      isBlueVerified: false, maxReplyLength: 280 } } })
     expect((await request('GET', 'state', undefined, owner)).body.xMaxReplyLength).toBe(280)
     wakes.mockClear()
     const removed = await request('DELETE', endpoint, undefined, owner)

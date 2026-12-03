@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { record } from './kv.ts'
-import { BirdError } from './sources/x-bird.ts'
+import { XCliError } from './sources/x-cli.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
@@ -42,7 +42,7 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
       { key: 'maxRepliesPerHour', type: 'number', min: 1, max: 120, advanced: true, label: { zh: '每小时最多回复', en: 'Maximum replies per hour' } },
       { key: 'pollSeconds', type: 'number', min: 30, max: 600, advanced: true, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / s' } },
       { key: 'failuresBeforeError', type: 'number', min: 1, max: 20, advanced: true, label: { zh: '报错前连续失败次数', en: 'Failures before error' } },
-      { key: 'cli', type: 'text', advanced: true, label: { zh: '自定义 Bird CLI', en: 'Custom Bird CLI' } },
+      { key: 'cli', type: 'text', advanced: true, label: { zh: '自定义 twitter-cli', en: 'Custom twitter-cli' } },
       { key: 'authTokenRef', type: 'text', advanced: true, label: { zh: 'Auth Token 凭据引用', en: 'Auth Token credential reference' } },
       { key: 'ct0Ref', type: 'text', advanced: true, label: { zh: 'CT0 凭据引用', en: 'CT0 credential reference' } },
       { key: 'proxyUrl', type: 'text', advanced: true, label: { zh: '代理 URL', en: 'Proxy URL' } },
@@ -147,7 +147,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
         } catch (error) {
           if (signal.aborted) return
           if (poll.signal.aborted) continue
-          if (error instanceof BirdError && error.missingCredentials) {
+          if (error instanceof XCliError && error.missingCredentials) {
             failures = rateFailures = 0
             readyOnce = false
             ctx.state.set(xAccountKey, undefined)
@@ -156,7 +156,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
             continue
           }
           failures++
-          if (error instanceof BirdError && error.rateLimited) seconds = Math.min(3600, seconds * 2 ** Math.min(++rateFailures, 7))
+          if (error instanceof XCliError && error.rateLimited) seconds = Math.min(3600, seconds * 2 ** Math.min(++rateFailures, 7))
           else rateFailures = 0
           if (!readyOnce || failures >= config.failuresBeforeError) {
             ctx.report(X_SOURCE, health('error', 'pollFailures', { count: String(failures), error: String(error) }))

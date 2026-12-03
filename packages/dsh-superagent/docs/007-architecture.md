@@ -438,7 +438,7 @@ Minimal ACP profiles use `danger-full-access` and `never` for DSH sandbox mode a
 | `src/sources/telegram.ts` | The Telegram kind and plugin entry, exported as `./telegram-watch`: long-polls updates, translates DMs, groups and Forum Topics into Triggers with optional default repository routing, serves bounded KV thread context, and sends idempotent replies |
 | `src/sources/telegram-http.ts` | Zero-dependency Telegram Bot API client over Node HTTP/HTTPS with HTTP/CONNECT proxy support, `retry_after` parsing and token scrubbing |
 | `src/sources/telegram-dsh-im.ts` | Telegram protocol and UX layer adapted from `@xmanrui/dsh-im` (MIT): Rich Markdown / HTML / plain fallback splitting, per-chat send budget and `429 retry_after` backoff, `👀` status reactions, `typing` keepalives, scoped BotCommand menus, and instant gateway slash commands |
-| `src/sources/x-bird.ts` | Host-only Bird process adapter with per-call credentials and sanitized failures |
+| `src/sources/x-cli.ts` | Host-only `twitter-cli` subprocess adapter with per-call credentials and sanitized failures |
 | `src/sources/x.ts` | X trigger ingestion, reply target checks, rate limits, and persistent drafts |
 | `src/x-watch.ts` | Optional X source plugin, polling, policy fields, and bounded thread context |
 | `src/vm-env.ts` | A ticket's variables in its worker's shell through DSH's shellEnv: the declared keys, the file the hub writes beside a ticket directory in a VM (`<root>/.superagent/env/<name>.json`) and its reader, and the plugin `dsh-superagent/vm-env` loaded by a minimal VM's ACP profile; imports only Node's own modules; the same plugin sends each step event its Sessions commit (step start and end, model message with usage, tool call and result) on the ACP stream as `_dsh_superagent/event` |
@@ -507,7 +507,7 @@ The hub coalesces startup, model settings and credential changes into a runtime 
 | `tests/registry.spec.ts` | `SourceRegistry`: instances, validation, Policy parts, Channels and Thread context |
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
 | `tests/telegram.spec.ts` | The Telegram Source: opt-in health states, DM/group/Forum Topic intake and default repository routing, KV thread context, idempotent replies and `gone` handling, proxy forwarding, token redaction, and numeric ID / `@username` Policy matching |
-| `tests/x.spec.ts` | Bird credential isolation, X polling and conversation routing, draft HTTP actions, hard reply targets and rate limits |
+| `tests/x.spec.ts` | `twitter-cli` credential isolation, X polling and conversation routing, draft HTTP actions, hard reply targets and rate limits |
 | `tests/chat.spec.ts` | The main-Session chat Source: queued messages become requests and steered ones pass, the sender's identity, the Trigger, and replies written back into the main Session once |
 | `tests/local.spec.ts` | The Local Source: its conversation storage, the Trigger of a submission, the Channel that stores replies, the thread context and the ticket's environment |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |

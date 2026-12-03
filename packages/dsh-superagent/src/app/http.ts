@@ -35,7 +35,7 @@ import type { Commands } from '../infra/commands.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
-import { BirdError, birdRunner } from '../sources/x-bird.ts'
+import { XCliError, xRunner } from '../sources/x-cli.ts'
 import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices, xProfile, type XAccountProfile, type XConfig } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
@@ -512,9 +512,9 @@ function xCredentialRoutes(runtime: HttpHost) {
     }
   }
   async function verify(refs: XConfig, resolve: CredentialStore['resolve']): Promise<XAccountProfile> {
-    try { return xProfile(await birdRunner(refs, resolve).whoami()) }
+    try { return xProfile(await xRunner(refs, resolve).whoami()) }
     catch (error) {
-      if (error instanceof BirdError && error.missingCredentials) throw new RouteError(400, 'Configure both X cookies first')
+      if (error instanceof XCliError && error.missingCredentials) throw new RouteError(400, 'Configure both X cookies first')
       throw new RouteError(502, 'X account verification failed. Check the cookies and X connection.')
     }
   }

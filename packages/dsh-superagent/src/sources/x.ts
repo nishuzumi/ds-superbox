@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
 import { family, record } from '../kv.ts'
-import { BirdError, birdRunner, X_COOKIE_VALUE, xTextLength, type BirdRunner, type XIdentity, type XTweet } from './x-bird.ts'
+import { XCliError, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRunner, type XTweet } from './x-cli.ts'
 import { parseXCookies } from './x-cookies.ts'
 import type { SourceContext } from './host.ts'
 import type { SourceRegistry } from './registry.ts'
@@ -69,7 +69,7 @@ const attemptsKey = record<number[]>('x-send-attempts')
 const seenKey = record<string[]>('x-seen-tweets')
 const triggerId = (id: string) => `x:${id}`
 export const tweetUrl = (author: string, id: string) => `https://x.com/${normalizeHandle(author)}/status/${id}`
-export const runnerFor = (ctx: SourceContext, config: XConfig): BirdRunner => birdRunner(config, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
+export const runnerFor = (ctx: SourceContext, config: XConfig): XRunner => xRunner(config, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
 
 /** Compiles comma/Chinese-comma separated keywords into an X OR query while preserving native X search syntax. */
 export function compileXSearchQuery(raw: string): string {
@@ -97,7 +97,7 @@ export function compileXSearchQuery(raw: string): string {
   return terms.map(term => /\s/.test(term) && !/^["'(].*["')]$/.test(term) ? `"${term}"` : term).join(' OR ')
 }
 
-export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRunner, signal?: AbortSignal): Promise<void> {
+export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<void> {
   const account = await runner.whoami(signal)
   signal?.throwIfAborted()
   const previous = xAccount(ctx.state.get(xAccountKey), config)
@@ -107,7 +107,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRun
   }
   const seen = new Set(ctx.state.get(seenKey) ?? [])
   const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
-  const mentions = config.mentions ? await runner.mentions(signal) : []
+  const mentions = config.mentions ? await runner.mentions(account.handle, signal) : []
   const addressed = new Set(mentions.map(tweet => tweet.id))
   const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
   for (const query of config.queries) {
@@ -164,7 +164,7 @@ export function truncateXReply(input: string, maxLength = 280): string {
 }
 
 export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => boolean,
-  makeRunner: (config: XConfig) => BirdRunner = config => runnerFor(ctx, config)): XReplies {
+  makeRunner: (config: XConfig) => XRunner = config => runnerFor(ctx, config)): XReplies {
   let sendingId: string | undefined
   const state = ctx.state
   function get(id: string) {
@@ -195,7 +195,7 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
       state.set(sentKey, [...sent, id].slice(-2048))
       return url
     } catch (error) {
-      if (error instanceof BirdError && error.rateLimited) throw new XDraftError(429, error.message)
+      if (error instanceof XCliError && error.rateLimited) throw new XDraftError(429, error.message)
       throw error
     } finally { sendingId = undefined }
   }

@@ -8,7 +8,7 @@ import { SettingsSchema, allowedSender } from '../src/policy.ts'
 import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
 import type { SourceContext } from '../src/sources/host.ts'
-import { birdRunner, type BirdRunner, type XTweet } from '../src/sources/x-bird.ts'
+import { xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
 import { compileXSearchQuery, extractXCookies, pollX, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
 
 function fixture(raw: unknown = {}) {
@@ -25,9 +25,9 @@ function fixture(raw: unknown = {}) {
       keys: <V>(family: Family<V, never>) => [...values.keys()].filter(key => key.startsWith(family.prefix)) as Key<V>[] },
   } as unknown as SourceContext
   const runner = {
-    whoami: vi.fn<BirdRunner['whoami']>().mockResolvedValue({ handle: '@MyBot', userId: '11', isBlueVerified: false, maxReplyLength: 280 }),
-    mentions: vi.fn<BirdRunner['mentions']>().mockResolvedValue([]), search: vi.fn<BirdRunner['search']>().mockResolvedValue([]),
-    thread: vi.fn<BirdRunner['thread']>().mockResolvedValue([]), reply: vi.fn<BirdRunner['reply']>().mockResolvedValue('https://x.com/i/status/99'),
+    whoami: vi.fn<XRunner['whoami']>().mockResolvedValue({ handle: 'MyBot', userId: '11', isBlueVerified: false, maxReplyLength: 280 }),
+    mentions: vi.fn<XRunner['mentions']>().mockResolvedValue([]), search: vi.fn<XRunner['search']>().mockResolvedValue([]),
+    thread: vi.fn<XRunner['thread']>().mockResolvedValue([]), reply: vi.fn<XRunner['reply']>().mockResolvedValue('https://x.com/i/status/99'),
   }
   return { ctx, config, runner, receive, triggers }
 }
@@ -36,29 +36,47 @@ const tweet = (id: string, username = 'Alice', authorId = '12'): XTweet => ({
   id, conversationId: '1', authorId, author: { username }, createdAt: '2026-12-01T01:00:00Z', text: 'Can you fix #router?',
 })
 
-it('uses only child env for both cookies and suppresses subprocess errors and leaked stdout', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bird-cli-'))
-  const cli = join(dir, 'bird')
+it('uses only isolated child env/home for both cookies and suppresses subprocess errors and leaked stdout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'twitter-cli-'))
+  const cli = join(dir, 'twitter')
   const auth = 'fake-x-session-cookie'
   const ct0 = 'fake-x-csrf-cookie'
+  const parentHome = process.env.HOME ?? ''
   try {
     writeFileSync(cli, `#!/usr/bin/env node
 const args = process.argv.slice(2)
-const auth = process.env.AUTH_TOKEN
-const ct0 = process.env.CT0
+const auth = process.env.TWITTER_AUTH_TOKEN
+const ct0 = process.env.TWITTER_CT0
 if (!auth || !ct0 || args.some(arg => arg.includes(auth) || arg.includes(ct0))) process.exit(2)
-if (process.env.HTTP_PROXY !== 'http://127.0.0.1:8080' || process.env.HTTPS_PROXY !== process.env.HTTP_PROXY) process.exit(3)
-if (args[0] === 'whoami') console.log(JSON.stringify({ handle: 'robot', userId: '11' }))
-else if (args[0] === 'mentions') console.log(JSON.stringify([{ id: '1', createdAt: '2026-12-01T00:00:00Z', author: { username: 'Alice' }, text: auth + ' ' + ct0 }]))
-else { console.error('HTTP 429', auth, ct0); process.exit(1) }
+if (process.env.TWITTER_PROXY !== 'http://127.0.0.1:8080' || process.env.PYTHONUTF8 !== '1') process.exit(3)
+if (!process.env.HOME || process.env.HOME === ${JSON.stringify(parentHome)} || process.cwd() !== process.env.HOME) process.exit(4)
+if (args.join(' ') === 'whoami --json') {
+  console.log(JSON.stringify({ ok: true, schema_version: '1', data: { user: { id: '11', username: '', screenName: 'robot', verified: true } } }))
+} else if (args.join(' ') === 'search --type Latest --max 20 --exclude retweets --json -- @robot') {
+  console.log(JSON.stringify({ ok: true, schema_version: '1', data: [{ id: '1', conversationId: '1', inReplyToStatusId: '', createdAt: '', createdAtISO: '2026-12-01T00:00:00Z', author: { id: '12', username: '', screenName: 'Alice' }, text: auth + ' ' + ct0 }] }))
+} else if (args.join(' ') === 'tweet 10 --max 40 --json') {
+  console.log(JSON.stringify({ ok: true, schema_version: '1', data: [{ id: '10', createdAtISO: '2026-12-01T00:00:00Z', author: { id: '', screenName: 'Bob' }, text: 'context' }] }))
+} else if (args.at(-1) === '#soft-limit') {
+  console.log(JSON.stringify({ ok: false, schema_version: '1', error: { code: 'rate_limited', message: auth + ' ' + ct0 } }))
+} else {
+  console.log(JSON.stringify({ ok: false, schema_version: '1', error: { code: 'rate_limited', message: auth + ' ' + ct0 } }))
+  process.exit(1)
+}
 `, { mode: 0o700 })
     const resolve = vi.fn(async (ref: string) => ref === 'X_AUTH_TOKEN' ? auth : ct0)
-    const runner = birdRunner(XConfigSchema.parse({ cli, proxyUrl: 'http://127.0.0.1:8080' }), resolve)
+    const runner = xRunner(XConfigSchema.parse({ cli, proxyUrl: 'http://127.0.0.1:8080' }), resolve)
     expect(XConfigSchema.parse({ cli: '', proxyUrl: '   ' })).toMatchObject({ cli: undefined, proxyUrl: undefined })
-    expect((await runner.mentions())[0]?.text).toBe('[redacted] [redacted]')
+    expect(await runner.whoami()).toEqual({ handle: 'robot', userId: '11', isBlueVerified: true, maxReplyLength: 4000 })
+    expect(await runner.mentions('@robot')).toEqual([{
+      id: '1', conversationId: '1', text: '[redacted] [redacted]', createdAt: '2026-12-01T00:00:00Z', authorId: '12', author: { username: 'Alice' },
+    }])
+    expect(await runner.thread('10')).toEqual([{
+      id: '10', text: 'context', createdAt: '2026-12-01T00:00:00Z', author: { username: 'Bob' },
+    }])
+    await expect(runner.search('#soft-limit')).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
     await expect(runner.search('#test')).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
-    await expect(runner.reply('1', auth)).rejects.toThrow('Bird argument contains an X credential')
-    expect(resolve.mock.calls).toEqual(Array.from({ length: 3 }, () => [['X_AUTH_TOKEN'], ['X_CT0']]).flat())
+    await expect(runner.reply('1', auth)).rejects.toThrow('X CLI argument contains an X credential')
+    expect(resolve.mock.calls).toEqual(Array.from({ length: 6 }, () => [['X_AUTH_TOKEN'], ['X_CT0']]).flat())
     expect(() => XConfigSchema.parse({ authToken: auth, ct0 })).toThrow()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
@@ -84,53 +102,29 @@ it.each([
   expect(() => extractXCookies(raw)).toThrow(error)
 })
 
-it('selects the default CLI for short replies and the discovered CreateNoteTweet operation for long replies', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bird-note-'))
-  const cli = join(dir, 'fake-node')
-  const executable = process.execPath
+it('routes both short and long replies through twitter-cli without direct Node HTTP requests', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'twitter-reply-'))
+  const cli = join(dir, 'twitter')
   const cookie = { authToken: 'test-session-value', ct0: 'test-csrf-value' }
-  let rateLimited = false
-  let queryVersion = 1
-  const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
-    if (url.startsWith('https://abs.twimg.com/')) {
-      const qid = queryVersion === 1 ? 'mock_note_id' : 'mock_note_id_v2'
-      return new Response(`e.exports={queryId:"${qid}",operationName:"CreateNoteTweet"}`)
-    }
-    if (url.startsWith('https://x.com/i/api/graphql/')) {
-      if (url === 'https://x.com/i/api/graphql/mock_note_id/CreateNoteTweet' && queryVersion === 2) {
-        return new Response('Not Found', { status: 404 })
-      }
-      expect(init.headers).toMatchObject({ cookie: `auth_token=${cookie.authToken}; ct0=${cookie.ct0}`, 'x-csrf-token': cookie.ct0,
-        authorization: expect.stringMatching(/^Bearer /) })
-      expect(init.redirect).toBe('error')
-      expect(JSON.parse(String(init.body))).toMatchObject({ variables: {
-        tweet_text: '界'.repeat(141), reply: { in_reply_to_tweet_id: '123' } } })
-      return rateLimited ? new Response(cookie.authToken, { status: 429 })
-        : Response.json({ data: { notetweet_create: { tweet_results: { result: { rest_id: '456' } } } } })
-    }
-    expect(init.headers).not.toHaveProperty('cookie')
-    return new Response('https://abs.twimg.com/responsive-web/client-web/main.js')
-  })
+  const fetchMock = vi.fn()
   try {
-    writeFileSync(cli, `#!${executable}
-const [entry, command, plain, dash, id, text] = process.argv.slice(2)
-if (!entry.endsWith('/cli.js') || command !== 'reply' || plain !== '--plain' || dash !== '--' || id !== '123' || text.length !== 140) process.exit(1)
-console.log('https://x.com/i/status/789')
+    writeFileSync(cli, `#!${process.execPath}
+const [command, jsonFlag, dash, id, text] = process.argv.slice(2)
+if (command !== 'reply' || jsonFlag !== '--json' || dash !== '--' || id !== '123') process.exit(1)
+if (text === 'rate-limit') {
+  console.log(JSON.stringify({ ok: false, schema_version: '1', error: { code: 'rate_limited', message: process.env.TWITTER_AUTH_TOKEN } }))
+  process.exit(1)
+}
+const replyId = text.length > 140 ? '456' : '789'
+console.log(JSON.stringify({ ok: true, schema_version: '1', data: { success: true, action: 'reply', id: replyId, replyTo: id, url: 'https://x.com/i/status/' + replyId } }))
 `, { mode: 0o700 })
-    vi.stubEnv('BIRD_QUERY_IDS_CACHE', join(dir, 'ids.json'))
     vi.stubGlobal('fetch', fetchMock)
-    process.execPath = cli
-    const runner = birdRunner(XConfigSchema.parse({}), async ref => ref === 'X_AUTH_TOKEN' ? cookie.authToken : cookie.ct0)
+    const runner = xRunner(XConfigSchema.parse({ cli }), async ref => ref === 'X_AUTH_TOKEN' ? cookie.authToken : cookie.ct0)
     expect(await runner.reply('123', '界'.repeat(140))).toBe('https://x.com/i/status/789')
+    expect(await runner.reply('123', '界'.repeat(141))).toBe('https://x.com/i/status/456')
+    await expect(runner.reply('123', 'rate-limit')).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(await runner.reply('123', '界'.repeat(141))).toBe('https://x.com/i/status/456')
-    queryVersion = 2
-    expect(await runner.reply('123', '界'.repeat(141))).toBe('https://x.com/i/status/456')
-    rateLimited = true
-    await expect(runner.reply('123', '界'.repeat(141))).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
   } finally {
-    process.execPath = executable
-    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     rmSync(dir, { recursive: true, force: true })
   }
