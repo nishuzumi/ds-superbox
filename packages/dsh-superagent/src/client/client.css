@@ -568,7 +568,7 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-x-login-steps { margin: 0; padding-left: 20px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .dt-x-login-steps ul { margin: 2px 0; padding-left: 18px; }
 .dt-x-login-mode { max-width: none; }
-.dt-x-login-pane { display: flex; flex-direction: column; gap: 8px; min-height: 148px; }
+.dt-x-login-pane { display: flex; flex-direction: column; gap: 8px; min-height: 156px; }
 .dt-x-login-detect { display: flex; gap: 8px; }
 .dt-kanban-tag-watchdog[data-tone='warning'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-state-warn-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 22%, transparent); }
 .dt-kanban-tag-watchdog[data-tone='danger'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 20%, transparent); }
