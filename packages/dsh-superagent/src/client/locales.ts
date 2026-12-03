@@ -416,6 +416,7 @@ const TEXT = {
   repoVmModePerTicket: ['每工单临时 VM', 'Per-ticket VM'],
   repoVmModePerTicketHint: ['1 工作空间 1 隔离容器，结单自动回收', 'One isolated container per ticket, reclaimed when the ticket ends'],
   repoVmTemplateLabel: ['默认镜像模版', 'Default image template'],
+  repoVmTemplateCreate: ['＋ 新建本仓模版 →', '+ Create template →'],
   repoVmTemplateNone: ['不指定（默认 sa-repo:0）', 'None (defaults to sa-repo:0)'],
   repoVmTemplateAllow: ['模版默认网络规则', 'Template default network rules'],
   repoVmTemplateAllowEmpty: ['仅默认最小规则', 'Default minimal rules only'],

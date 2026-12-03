@@ -137,6 +137,7 @@ interface PendingVmJump {
   filterRepo?: string
   initialImage?: string
   tab?: 'vms' | 'templates'
+  createTemplate?: boolean
 }
 
 function readPendingVm(): PendingVmJump | undefined {
@@ -144,7 +145,7 @@ function readPendingVm(): PendingVmJump | undefined {
   if (raw === undefined) return undefined
   delete (window as unknown as { __dshTruebotPendingVm?: unknown }).__dshTruebotPendingVm
   if (raw && typeof raw === 'object') {
-    const obj = raw as { name?: unknown; subtab?: unknown; bindGithub?: unknown; filterRepo?: unknown; tab?: unknown; initialImage?: unknown }
+    const obj = raw as { name?: unknown; subtab?: unknown; bindGithub?: unknown; filterRepo?: unknown; tab?: unknown; initialImage?: unknown; createTemplate?: unknown }
     return {
       name: typeof obj.name === 'string' && obj.name ? obj.name : undefined,
       subtab: normalizeSubTab(typeof obj.subtab === 'string' ? obj.subtab : undefined),
@@ -152,6 +153,7 @@ function readPendingVm(): PendingVmJump | undefined {
       ...(typeof obj.filterRepo === 'string' && obj.filterRepo ? { filterRepo: obj.filterRepo } : {}),
       ...(typeof obj.initialImage === 'string' && obj.initialImage ? { initialImage: obj.initialImage } : {}),
       ...(obj.tab === 'vms' || obj.tab === 'templates' ? { tab: obj.tab } : {}),
+      ...(obj.createTemplate === true ? { createTemplate: true } : {}),
     }
   }
   return undefined
@@ -3289,7 +3291,12 @@ function TruebotConsole({
 
   const [vmFilter, setVmFilter] = useState<VmFilter>('all')
   const [vmQuery, setVmQuery] = useState(() => initialPending?.filterRepo ?? '')
-  const [studioIntent, setStudioIntent] = useState<StudioIntent>({ seq: 0 })
+  const [studioIntent, setStudioIntent] = useState<StudioIntent>(() =>
+    initialPending?.tab === 'templates' && initialPending.createTemplate
+      ? { seq: 1, github: initialPending.bindGithub, baseImage: initialPending.initialImage || 'sa-repo:0' }
+      : { seq: 0 },
+  )
+  const consumeStudioIntent = useCallback(() => setStudioIntent({ seq: 0 }), [])
 
   const cacheStore = cache ?? defaultTruebotSnapshots
   const cacheKey = typeof document !== 'undefined' ? document.baseURI : 'default'
@@ -3312,7 +3319,7 @@ function TruebotConsole({
   }, [cacheKey, cacheStore])
   const [error, setError] = useState<string>()
   const [newVmModalState, setNewVmModalState] = useState<{ open: boolean; initialGithub?: string; initialImage?: string }>(() =>
-    initialPending?.bindGithub
+    initialPending?.bindGithub && !(initialPending.tab === 'templates' && initialPending.createTemplate)
       ? { open: true, initialGithub: initialPending.bindGithub, initialImage: initialPending.initialImage }
       : { open: false },
   )
@@ -3406,7 +3413,7 @@ function TruebotConsole({
   useEffect(() => {
     const onOpenVm = (ev: Event) => {
       const raw = (ev as CustomEvent<
-        { name?: string; subtab?: string; bindGithub?: string; filterRepo?: string; initialImage?: string; tab?: 'vms' | 'templates' } | string
+        { name?: string; subtab?: string; bindGithub?: string; filterRepo?: string; initialImage?: string; tab?: 'vms' | 'templates'; createTemplate?: boolean } | string
       >).detail
       // Also clear any pending global marker set alongside the event
       delete (window as unknown as { __dshTruebotPendingVm?: unknown }).__dshTruebotPendingVm
@@ -3415,6 +3422,19 @@ function TruebotConsole({
         setSelectedBox(raw || undefined)
         setInitialSubTab('overview')
         setNavSeq(n => n + 1)
+        return
+      }
+      if (raw?.tab === 'templates') {
+        setTab('templates')
+        setSelectedBox(undefined)
+        if (raw.createTemplate) {
+          void loadAll()
+          setStudioIntent(prev => ({
+            seq: prev.seq + 1,
+            github: raw.bindGithub || undefined,
+            baseImage: raw.initialImage || 'sa-repo:0',
+          }))
+        }
         return
       }
       if (raw?.bindGithub) {
@@ -3429,11 +3449,6 @@ function TruebotConsole({
         setSelectedBox(undefined)
         setVmFilter('all')
         setVmQuery(raw.filterRepo)
-        return
-      }
-      if (raw?.tab === 'templates') {
-        setTab('templates')
-        setSelectedBox(undefined)
         return
       }
       const name = raw?.name
@@ -3605,6 +3620,7 @@ function TruebotConsole({
             githubRepos={saPage?.githubRepos ?? []}
             repoPolicies={saPage?.repoPolicies}
             studioIntent={studioIntent}
+            onConsumeStudioIntent={consumeStudioIntent}
             apiCall={api}
             superagentCall={superagent}
             onReload={loadAll}

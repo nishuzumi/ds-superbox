@@ -257,14 +257,21 @@ function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
         ]} />
         <small>{t(mode === 'per-ticket' ? 'repoVmModePerTicketHint' : 'repoVmModeSharedHint')}</small>
       </div>
-      <label className="dt-field">
-        <span className="dt-field-head">{t('repoVmTemplateLabel')}</span>
-        <select className="dt-select dt-mono" value={effective} data-repo-policy-template=""
+      <div className="dt-field">
+        <span className="dt-subhead">
+          <label htmlFor="dt-repo-policy-template" className="dt-field-head">{t('repoVmTemplateLabel')}</label>
+          {openVm && <button type="button" className="dt-repo-policy-link" data-repo-policy-create-template=""
+            onClick={() => {
+              onClose()
+              openVm(undefined, undefined, { tab: 'templates', createTemplate: true, bindGithub: row.repository, initialImage: effective || BASE_TEMPLATE })
+            }}>{t('repoVmTemplateCreate')}</button>}
+        </span>
+        <select id="dt-repo-policy-template" className="dt-select dt-mono" value={effective} data-repo-policy-template=""
           onChange={event => setTemplate(event.target.value)}>
           {mode === 'shared' && <option value="">{t('repoVmTemplateNone')}</option>}
           {choices.map(item => <option key={item.image} value={item.image}>{item.image}</option>)}
         </select>
-      </label>
+      </div>
       <div className="dt-field">
         <span className="dt-subhead">
           <span className="dt-field-head">{t('repoVmTemplateAllow')}</span>

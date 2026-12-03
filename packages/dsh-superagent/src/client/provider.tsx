@@ -12,6 +12,7 @@ export interface VmOpenIntent {
   filterRepo?: string
   initialImage?: string
   tab?: 'vms' | 'templates'
+  createTemplate?: boolean
 }
 export interface PanelContext {
   t: T

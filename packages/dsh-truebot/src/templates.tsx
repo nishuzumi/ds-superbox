@@ -850,6 +850,7 @@ export function TemplatesTab({
   githubRepos,
   repoPolicies,
   studioIntent,
+  onConsumeStudioIntent,
   apiCall,
   superagentCall,
   onReload,
@@ -862,6 +863,7 @@ export function TemplatesTab({
   githubRepos: string[]
   repoPolicies?: RepoPolicyRow[]
   studioIntent: StudioIntent
+  onConsumeStudioIntent?: () => void
   apiCall: (method: string, path: string, body?: unknown) => Promise<any>
   superagentCall: (method: string, path: string, body?: unknown) => Promise<any>
   onReload: () => Promise<void>
@@ -961,14 +963,19 @@ export function TemplatesTab({
   }, [loadSessions])
 
   useEffect(() => {
+    if (studioIntent.seq === 0) {
+      lastSignalRef.current = 0
+      return
+    }
     if (studioIntent.seq !== lastSignalRef.current) {
       lastSignalRef.current = studioIntent.seq
       setStartModalState({
         baseImage: studioIntent.baseImage || 'sa-repo:0',
         github: studioIntent.github,
       })
+      onConsumeStudioIntent?.()
     }
-  }, [studioIntent])
+  }, [studioIntent, onConsumeStudioIntent])
 
   const activeSession = useMemo(
     () => sessions.find(s => s.id === activeSessionId) ?? sessions[0],
