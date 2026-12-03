@@ -30,7 +30,7 @@ RUN mkdir -p /runtime \
  && printf '{"name":"hub-runtime","private":true,"overrides":{"zod":"$zod"}}\n' > /runtime/package.json \
  && npm install --prefix /runtime --omit=dev --no-audit --no-fund \
     "@deepseek-ai/dsh@$DSH_VERSION" \
-    pnpm@11.7.0 proper-lockfile@4.1.2 zod@4.4.3 \
+    pnpm@11.7.0 proper-lockfile@4.1.2 zod@4.4.3 yaml@2.9.1 @steipete/bird@0.8.0 undici@7.29.1 \
  && pty_prebuilds=/runtime/node_modules/node-pty/prebuilds \
  && if [ -d "$pty_prebuilds" ]; then \
       find "$pty_prebuilds" -mindepth 1 -maxdepth 1 -type d ! -name "linux-$(node -p process.arch)" -exec rm -rf {} +; \

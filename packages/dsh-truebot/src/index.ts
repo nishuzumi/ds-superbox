@@ -207,6 +207,9 @@ export class Truebot extends Service {
   private async panelCall(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<any> {
     const { status, body: value } = await this.fetchJson(true, method, path, body, timeoutMs)
     if (status < 200 || status >= 300) {
+      if (status === 401) {
+        throw new TruebotError(401, 'Truebot 控制面鉴权失败（401）：dsh-truebot 的 keyFile/panelKeyFile 与当前 sa-control Token 不匹配，请核对是否指向同一 Truebot 数据目录')
+      }
       const error = value && typeof value === 'object' && 'error' in value ? value.error : undefined
       throw new TruebotError(status, String(error ?? `truebot ${method} ${path}: ${status}`).slice(0, 300))
     }
@@ -819,7 +822,10 @@ export function apply(ctx: Context, config: TruebotConfig): void {
       const url = URL.parse(rawUrl, 'http://x')
       if (!url?.pathname.startsWith('/truebot/api/')) { res.writeHead(404); res.end(); return }
       const refused = admitted(ctx, req)
-      if (refused) { json(res, refused, { error: refused === 403 ? 'Owner access required (same origin)' : 'Authentication required' }); return }
+      if (refused) {
+        json(res, refused, { error: refused === 403 ? 'Owner access required (same origin)' : 'DSH 登录已失效（401），请重新打开 dsh web 启动日志中的登录链接' })
+        return
+      }
       if (rawApiPathProblem(rawUrl)) { json(res, 400, { error: 'Malformed request path' }); return }
       const path = url.pathname.slice('/truebot/api/'.length).split('/').filter(Boolean)
       let routeKey: string
