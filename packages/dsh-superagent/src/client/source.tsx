@@ -785,7 +785,7 @@ function GithubWebhookField({ config, saved, revision, disabled, onChange }: {
 function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => Promise<void> }) {
   const { t, call, notify, restart, openVm } = usePanel()
   const { running, reload: reloadPanel } = usePanelData()
-  const { reload } = useSettings()
+  const { settings, reload } = useSettings()
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const isTelegram = source.id === 'telegram' && source.installed
   const isGithub = source.id === 'github' && source.installed
@@ -804,6 +804,30 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
     5000,
     credentialKind ? `credentials:${credentialKind}` : undefined,
   )
+  const githubSource = settings.sources.find(item => item.id === 'github')
+  const needsRepoChoices = source.installed && !isGithub
+    && source.fields.some(spec => spec.type === 'rows' && spec.columns.some(column => column.key === 'repository'))
+  const repoChoicesPoll = usePoll(
+    () => needsRepoChoices
+      ? call('GET github/repositories').then(res => (res.repositories ?? []).map(item => item.fullName)).catch(() => [])
+      : Promise.resolve<string[]>([]),
+    [call, needsRepoChoices, githubSource?.revision],
+    60_000,
+    needsRepoChoices ? 'github:repo-choices' : undefined,
+  )
+  const repoChoices = (() => {
+    if (!needsRepoChoices) return undefined
+    const watched = readGithubRepoRows(githubSource?.value.config ?? {}).map(row => row.repository).filter(Boolean)
+    const seen = new Set<string>()
+    const merged: string[] = []
+    for (const repo of [...watched, ...(repoChoicesPoll.data ?? [])]) {
+      const lower = repo.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      merged.push(repo)
+    }
+    return merged
+  })()
   const refreshLabels = async () => { const { added } = await call('POST sources/:id/labels',
     { id: source.id }); await reload(); return added }
   const draft = useBlockDraft(`source:${source.id}`, source.value, source.revision)
@@ -818,7 +842,7 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
   const description = localized(t, source.description)
   // Hide derived facts for unsaved field edits until the new value is saved.
   const field = (spec: FieldSpec) => <SourceField key={spec.key} field={spec} value={value.config[spec.key]} saved={saved.config[spec.key]}
-    labels={source.labels}
+    labels={source.labels} repositories={repoChoices}
     refreshLabels={refreshLabels} fact={spec.type === 'fact' || !changed(spec.key) ? source.facts[spec.key] : undefined}
     onChange={next => draft.edit({ ...value, config: { ...value.config, [spec.key]: next } })} />
   const advanced = source.fields.filter(spec => spec.advanced)

@@ -24,7 +24,7 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
           en: 'Proactively search posts that do not mention the bot. Enter multiple keywords separated by commas (e.g. ds-superbox, #superbox — matches any) or native X query syntax; leave Repository empty to let the agent infer it.' },
         columns: [
           { key: 'query', type: 'text', label: { zh: '关键词（多个用逗号分隔，如 #superbox, superagent）', en: 'Keywords (comma-separated, e.g. #superbox, superagent)' } },
-          { key: 'repository', type: 'text', optional: true, label: { zh: '默认仓库（可选，owner/repo）', en: 'Repository (optional, owner/repo)' } },
+          { key: 'repository', type: 'text', optional: true, label: { zh: '默认仓库（可选，留空自动判断）', en: 'Repository (optional, auto)' } },
           { key: 'name', type: 'text', optional: true, label: { zh: '备注名（可选）', en: 'Label (optional)' } },
         ] },
       { key: 'blockedHandles', type: 'rows', label: { zh: '屏蔽账号', en: 'Blocked accounts' },

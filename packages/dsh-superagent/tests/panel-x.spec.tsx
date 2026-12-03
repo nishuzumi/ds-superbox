@@ -203,3 +203,19 @@ it('sizes reply drafts to the logged-in account limit', async () => {
   expect(item.textContent).toContain('超出 280 字上限')
   expect(button(item, zh['xDrafts.send']).disabled).toBe(true)
 })
+
+it('offers a repository dropdown populated from accessible GitHub token repositories on X search rows', async () => {
+  server.kinds.push(xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind)
+  server.githubRepositories = [
+    { fullName: 'acme/alpha', private: false, push: true },
+    { fullName: 'acme/beta', private: true, push: true },
+  ]
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const addButtons = all('#dt-source-x button').filter(item => item.textContent === zh.addRow)
+  await click(addButtons[0]!)
+  const select = document.querySelector<HTMLSelectElement>('#dt-source-x .dt-rows select')!
+  expect(select).toBeTruthy()
+  expect([...select.options].map(option => option.value)).toEqual(expect.arrayContaining(['', 'acme/alpha', 'acme/beta']))
+})

@@ -253,10 +253,11 @@ type Row = Record<string, string>
 type Column = Extract<FieldSpec, { type: 'rows' }>['columns'][number]
 const ROWS_SHOWN = 6
 const byName = ([, a]: [string, string], [, b]: [string, string]) => a.localeCompare(b)
-function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
+function RowsField({ field, value, saved, onChange, labels, refreshLabels, repositories }: {
   field: Extract<FieldSpec, { type: 'rows' }>; value: unknown; saved: unknown; onChange: (next: unknown) => void; labels: Record<string,
     string>
   refreshLabels: (() => Promise<string[]>) | undefined
+  repositories?: readonly string[] | undefined
 }) {
   const { t, notify } = usePanel()
   const [open, setOpen] = useState(false)
@@ -297,6 +298,16 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
         {column.options.map(option => <option key={option.value} value={option.value}>{localized(t, option.label)}</option>)}
       </select>
     }
+    if (column.key === 'repository' && repositories && repositories.length > 0) {
+      const current = row[column.key] ?? ''
+      const hasCurrent = !current || repositories.some(repo => repo.toLowerCase() === current.toLowerCase())
+      return <select key={column.key} className="dt-select dt-mono" aria-label={localized(t, column.label)} value={current}
+        required={!column.optional} onChange={event => change(event.target.value)}>
+        {column.optional && <option value="">{localized(t, column.label)}</option>}
+        {!hasCurrent && <option value={current}>{current}</option>}
+        {repositories.map(repo => <option key={repo} value={repo}>{repo}</option>)}
+      </select>
+    }
     return <Input key={column.key} className={column.optional ? undefined : 'dt-mono'} aria-label={localized(t, column.label)}
       placeholder={localized(t, column.label)}
       required={!column.optional} pattern={column.pattern} spellCheck={false} value={row[column.key] ?? ''}
@@ -326,10 +337,11 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     </li>)}</ul>}
   </div>
 }
-export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels }: {
+export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels, repositories }: {
   field: FieldSpec; value: unknown; saved: unknown; fact: Localized | string | undefined; onChange: (next: unknown) => void
   labels: Record<string, string>
   refreshLabels?: () => Promise<string[]>
+  repositories?: readonly string[] | undefined
 }) {
   const { t, navigate } = usePanel()
   const label = localized(t, field.label), hint = localized(t, field.hint)
@@ -362,6 +374,6 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
       </small>}
     </div>
     case 'rows': return <RowsField field={field} value={value} saved={saved} onChange={onChange} labels={labels}
-      refreshLabels={refreshLabels} />
+      refreshLabels={refreshLabels} repositories={repositories} />
   }
 }
