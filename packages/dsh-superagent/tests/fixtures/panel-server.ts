@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { z } from 'zod'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { AgentIdentityView, AgentMemoryView, Api, ApiResponse, GithubRepositoryOption, GithubWebhookStatusView, RouteParams, TaskOverviewPage, TaskOverviewSummary, TunnelsView } from '../../src/app/api.ts'
+import type { AgentIdentityView, AgentMemoryView, Api, ApiResponse, GithubRepositoryOption, GithubWebhookStatusView, RouteParams, TaskOverviewPage, TaskOverviewSummary, TunnelsView, XDraft } from '../../src/app/api.ts'
 import { SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInPart, builtInParts, composePrompt, composeSkill, defaultPrompts,
   environmentSection, policySection, promptParts } from '../../src/app/prompts.ts'
 import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, SourceStatusRow, SourceView, StateView, ThreadPageView,
@@ -131,6 +131,9 @@ export interface PanelServer {
   openedVms: { vmId?: string; subtab?: string; intent?: { bindGithub?: string; filterRepo?: string; tab?: 'vms' | 'templates' } }[]
   dropped: DroppedReply[]
   failing: Extract<Problem, { kind: 'outgoing' }>['outgoing'][]
+  xDrafts: XDraft[]
+  /** Refusal the next `POST x/drafts/:id/send` answers with, then cleared. */
+  xSendRefusal?: { status: 409 | 429; error: string }
 }
 export let server: PanelServer
 
@@ -191,7 +194,7 @@ const stateView = (): StateView => ({
   masterId: 'master', paused: server.settings.paused,
   // The panel does not read health; the service script does.
   health: {},
-  pendingXDraftCount: 0,
+  pendingXDraftCount: server.xDrafts.filter(draft => draft.status === 'pending').length,
 })
 const settingsView = (): ApiResponse<'GET settings'> => {
   const environments = server.settings.executor.environments ?? []
@@ -300,7 +303,7 @@ function initial(): PanelServer {
     en: 'Feishu message' } }
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
-    kinds: [...KINDS], telegramCredentials: {}, githubCredentials: {}, githubRepositories: [], vmCounts: {},
+    kinds: [...KINDS], xDrafts: [], telegramCredentials: {}, githubCredentials: {}, githubRepositories: [], vmCounts: {},
     health: {}, down: false, pending: 0, opened: [], openedVms: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
       accounts: { repository: 'acme/widgets', repositories: ['acme/widgets'], agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
@@ -367,7 +370,7 @@ function initial(): PanelServer {
 }
 
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
-class Refusal { constructor(readonly status: 400 | 403 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }
+class Refusal { constructor(readonly status: 400 | 403 | 404 | 409 | 429 | 500, readonly body: Record<string, unknown>) {} }
 const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
 interface GithubCredentialApi {
   'GET credentials/github': { response: { ref: string; configured: boolean; source?: 'file' | 'env' | 'project-env' | 'user-env'; writable: boolean } }
@@ -377,7 +380,7 @@ interface GithubCredentialApi {
 type FullApi = Omit<Api, keyof GithubCredentialApi> & GithubCredentialApi
 type FullRouteParams<K extends keyof FullApi> = K extends keyof Api ? RouteParams<K> : unknown
 type Query<K extends keyof FullApi> = FullApi[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
-type Body<K extends keyof FullApi> = FullApi[K] extends { body: infer B } ? B : undefined
+type Body<K extends keyof FullApi> = 'body' extends keyof FullApi[K] ? FullApi[K] extends { body?: infer B } ? B : undefined : undefined
 interface Request<K extends keyof FullApi> { params: FullRouteParams<K>; query: Partial<Record<Query<K>, string>>; body: Body<K> }
 type Answer<K extends keyof FullApi> = FullApi[K]['response'] | Refusal
 type Route<K extends keyof FullApi> = { query?: readonly Query<K>[]; answer: (request: Request<K>) => Answer<K> | Promise<Answer<K>> }
@@ -445,9 +448,26 @@ function stopWebhookFixture() {
 
 const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   'GET state': { answer: stateView },
-  'GET x/drafts': { answer: () => [] },
-  'POST x/drafts/:id/send': { body: 'optional', answer: () => refuse(404, 'X draft not found') },
-  'POST x/drafts/:id/discard': { answer: () => refuse(404, 'X draft not found') },
+  'GET x/drafts': { query: ['threadKey', 'ticketId', 'status'], answer: ({ query }) => server.xDrafts.filter(draft =>
+    (!query.threadKey || draft.threadKey === query.threadKey) && (!query.ticketId || draft.ticketId === query.ticketId)
+    && (!query.status || draft.status === query.status)) },
+  'POST x/drafts/:id/send': { body: 'optional', answer: ({ params, body }) => {
+    const index = server.xDrafts.findIndex(draft => draft.id === params.id)
+    if (index < 0) return refuse(404, 'X draft not found')
+    const refusal = server.xSendRefusal
+    if (refusal) { server.xSendRefusal = undefined; return refuse(refusal.status, refusal.error) }
+    const draft = server.xDrafts[index]!
+    const sent: XDraft = { ...draft, text: body?.text ?? draft.text, status: 'sent', sentAt: '2026-12-03T12:00:00.000Z',
+      sentUrl: `https://x.com/agent/status/9${draft.replyToTweetId}` }
+    server.xDrafts[index] = sent
+    return sent
+  } },
+  'POST x/drafts/:id/discard': { answer: ({ params }) => {
+    const index = server.xDrafts.findIndex(draft => draft.id === params.id)
+    if (index < 0) return refuse(404, 'X draft not found')
+    server.xDrafts[index] = { ...server.xDrafts[index]!, status: 'discarded' }
+    return server.xDrafts[index]!
+  } },
   'GET overview': { answer: overviewView },
   'GET search': { query: ['q'], answer: async ({ query }) => {
     const q = query.q ?? ''

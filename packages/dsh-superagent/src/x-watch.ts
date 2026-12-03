@@ -10,7 +10,7 @@ import { normalizeHandle, pollX, runnerFor, tweetUrl, XAllowedId, XConfigSchema,
 
 const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[] }[]>('x-thread-context')
 
-function xKind(context: () => SourceContext, replies: () => XReplies): SourceKind<XConfig> {
+export function xKind(context: () => SourceContext, replies: () => XReplies): SourceKind<XConfig> {
   return {
     kind: X_SOURCE, enabledByDefault: false, health: [X_SOURCE],
     title: { zh: 'X', en: 'X' },

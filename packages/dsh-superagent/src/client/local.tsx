@@ -9,6 +9,7 @@ import { usePanel, usePanelData } from './provider.tsx'
 import { channelLabel, cleanTitle, errorText } from './text.ts'
 import { ActionLink, ClampText, Hint, LoadState, SessionButton, When } from './widgets.tsx'
 import { WatchdogAlert, WatchdogKanbanTag, WatchdogRecords } from './watchdog.tsx'
+import { TicketXDrafts } from './x-drafts.tsx'
 
 const COLUMNS: readonly LocalKanbanColumn[] = ['queued', 'working', 'confirm', 'done']
 const DONE_PREVIEW_LIMIT = 6
@@ -264,6 +265,7 @@ function TaskCardModal({ taskKey, initialTitle, onClose, onBoardReload }: {
         </div>
       </div>
 
+      {data.source === 'x' && tk && <TicketXDrafts ticketId={tk.id} />}
       {tk?.question && <div className="dt-local-summary-card">
         <span className="dt-local-summary-label">{t('localQuestionTitle')}</span>
         <ClampText text={tk.question} />

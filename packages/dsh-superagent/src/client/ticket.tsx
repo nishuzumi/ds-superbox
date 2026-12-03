@@ -11,6 +11,7 @@ import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
 import { shortTemplate } from './source.tsx'
 import { VmMirrorLink } from './vm-session.tsx'
+import { XDraftList } from './x-drafts.tsx'
 import { actorName, cleanTitle, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
   StageMark, When } from './widgets.tsx'
@@ -185,6 +186,7 @@ export function TicketPage({ id }: { id: string }) {
   })()
   const channel = data.channels.find(item => item.url)
   const ephemeral = data.vmEphemeral
+  const xThread = data.threads.find(thread => thread.source === 'x')
   return <>
     <PageHead title={clean}>
       {opening?.url && <ActionLink href={opening.url}>{t('openThread', { source: valueLabel(t, 'source', opening.source) })}</ActionLink>}
@@ -252,6 +254,9 @@ export function TicketPage({ id }: { id: string }) {
       <span className="dt-banner-label">{t('deliveryFailedPrefix')}</span>{data.deliveryError}
     </p>}
     <MandateDetails ticket={data} actor={actor} />
+    {(xThread || data.mandate.actor.source === 'x') && <Section title={t('xDrafts.title')} icon="message">
+      <div data-ticket-x-drafts={data.id}><XDraftList filter={{ ticketId: data.id }} fallback={xThread ? { threadKey: xThread.key } : undefined}
+        empty={t('xDrafts.empty')} /></div></Section>}
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
       <Hint>{data.deliveryError ? t('inputRetryHint') : data.paused ? t('inputPausedHint') : t('inputWaitingHint')}</Hint>
       <InputList inputs={undelivered} />

@@ -11,6 +11,7 @@ import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, errorText, healthText, localized, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, SetupMessage, StatusHead, When } from './widgets.tsx'
+import { XDraftList } from './x-drafts.tsx'
 
 type CredentialKind = 'telegram' | 'github'
 type CredentialView = TelegramCredentialView
@@ -1011,7 +1012,7 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
 
 type SourceFilter = 'all' | 'enabled' | 'disabled'
 const SOURCE_FILTERS: readonly SourceFilter[] = ['all', 'enabled', 'disabled']
-const SOURCE_BADGES: Readonly<Record<string, string>> = { github: 'GH', feishu: 'FS', telegram: 'TG' }
+const SOURCE_BADGES: Readonly<Record<string, string>> = { github: 'GH', feishu: 'FS', telegram: 'TG', x: 'X' }
 const DOT_TONES: Readonly<Record<DotState, TagTone>> = { done: 'success', ongoing: 'neutral', warning: 'warning', error: 'danger', idle: 'neutral' }
 const HEALTH_DOTS: Readonly<Record<SourceStatusRow['health'][number]['state'], DotState>> = { starting: 'ongoing', ready: 'done', paused: 'warning',
   error: 'error' }
@@ -1043,6 +1044,7 @@ function sourceSummary(t: T, source: SourceView, status: SourceStatusRow | undef
 /** First-level read-only row; the whole row opens the Source's detail page, where editing and diagnostics live. */
 function SourceListRow({ source, status }: { source: SourceView; status: SourceStatusRow | undefined }) {
   const { t, navigate } = usePanel()
+  const pendingDrafts = usePanelData().state?.pendingXDraftCount ?? 0
   const state = sourceListState(t, source, status)
   const problem = source.problem ?? status?.problem
   const open = () => navigate(sourceRoute(source.id))
@@ -1053,6 +1055,8 @@ function SourceListRow({ source, status }: { source: SourceView; status: SourceS
         <span className="dt-row-name">{localized(t, source.title)}</span>
         <Dot state={state.dot} label={state.label} />
         <Tag tone={state.tone}>{state.label}</Tag>
+        {source.id === 'x' && pendingDrafts > 0 && <span className="dt-x-pending-badge" data-x-pending={pendingDrafts}>
+          {t('xDrafts.pendingBadge', { count: pendingDrafts })}</span>}
       </div>
       {problem ? <span className="dt-source-row-meta" data-problem=""><SetupMessage problem={problem} /></span>
         : <span className="dt-source-row-meta">{sourceSummary(t, source, status)}</span>}
@@ -1190,7 +1194,11 @@ function SourceDetail({ source, status, tab, onSaved }: {
     <SourceHealthStrip source={source} status={status} />
     <SegmentedControl className="dt-source-tabs" label={localized(t, source.title)} options={tabs} value={tab}
       onChange={next => navigate(sourceRoute(source.id, next), true)} />
-    <div hidden={tab !== 'config'}><SourceCard source={source} onSaved={onSaved} /></div>
+    <div hidden={tab !== 'config'}><SourceCard source={source} onSaved={onSaved} />
+      {source.id === 'x' && <section className="dt-x-pending" data-x-pending-drafts="">
+        <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>
+        <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} />
+      </section>}</div>
     {tab === 'runtime' && <SourceRuntime id={source.id} status={status} />}
   </div>
 }
