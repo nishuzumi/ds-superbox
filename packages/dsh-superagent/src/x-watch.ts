@@ -6,7 +6,7 @@ import { BirdError } from './sources/x-bird.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
-import { normalizeHandle, pollX, runnerFor, tweetUrl, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xReplies, type XConfig, type XReplies } from './sources/x.ts'
+import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xReplies, type XConfig, type XReplies } from './sources/x.ts'
 
 const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[] }[]>('x-thread-context')
 
@@ -141,6 +141,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
           if (error instanceof BirdError && error.missingCredentials) {
             failures = rateFailures = 0
             readyOnce = false
+            ctx.state.set(xAccountKey, undefined)
             ctx.report(X_SOURCE, { state: 'paused', detail: error.message })
             await waitPause(seconds * 1000)
             continue

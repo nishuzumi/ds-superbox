@@ -1,6 +1,7 @@
 /** X Source account: a first-layer login status bar and the second-layer login dialog (3-step guide, cURL/Cookie paste or two write-only fields). */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { XCredentialView } from '../app/api.ts'
+import { parseXCookies } from '../sources/x-cookies.ts'
 import { usePoll } from './api.ts'
 import { Button, Input, Modal, SegmentedControl, Tag, TextArea } from './controls.tsx'
 import { usePanel, usePanelData } from './provider.tsx'
@@ -8,8 +9,11 @@ import { errorText } from './text.ts'
 import { ConfirmButton, Hint } from './widgets.tsx'
 
 type Mode = 'paste' | 'manual'
-/** Live detection only; the raw text is sent to the server, which does the real extraction. Never echoes values. */
-export const xCookiePresence = (raw: string) => ({ authToken: /\bauth_token=[^;\s'"]+/.test(raw), ct0: /\bct0=[^;\s'"]+/.test(raw) })
+/** Live detection mirroring the server's cookie parser (`src/sources/x-cookies.ts`). Never echoes values. */
+export const xCookiePresence = (raw: string): { authToken: boolean; ct0: boolean } => {
+  const parsed = parseXCookies(raw)
+  return { authToken: Boolean(parsed.authToken && !parsed.invalid), ct0: Boolean(parsed.ct0 && !parsed.invalid) }
+}
 
 function DetectTag({ found, name }: { found: boolean; name: string }) {
   const { t } = usePanel()
@@ -26,13 +30,15 @@ function XLoginDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
   const [ct0, setCt0] = useState('')
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [error, setError] = useState<string>()
   const found = xCookiePresence(raw)
   const ready = mode === 'paste' ? found.authToken && found.ct0 : Boolean(authToken.trim() && ct0.trim())
-  const reset = () => { setRaw(''); setAuthToken(''); setCt0(''); setShow(false); setError(undefined) }
-  const close = () => { if (busy) return; reset(); onClose() }
+  const reset = () => { setMode('paste'); setRaw(''); setAuthToken(''); setCt0(''); setShow(false); setError(undefined) }
+  const close = () => { if (busyRef.current) return; reset(); onClose() }
   const submit = async () => {
-    if (!ready || busy) return
+    if (!ready || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setError(undefined)
     try {
@@ -44,11 +50,13 @@ function XLoginDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
     } catch (failure) {
       setError(errorText(failure))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
   const edit = (set: (value: string) => void) => (value: string) => { set(value); if (error) setError(undefined) }
-  const toggle = <Button variant="ghost" size="sm" onClick={() => setShow(!show)}>{t(show ? 'telegramTokenHide' : 'telegramTokenShow')}</Button>
+  const toggle = <button type="button" className="dt-input-btn" disabled={busy} onClick={() => setShow(!show)}>
+    {t(show ? 'telegramTokenHide' : 'telegramTokenShow')}</button>
   return <Modal open={open} onClose={close} title={t('xLogin.title')} closeLabel={t('close')} className="dt-x-login-modal"
     footer={<>
       <Button variant="ghost" disabled={busy} onClick={close}>{t('cancel')}</Button>
@@ -73,7 +81,7 @@ function XLoginDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
             onChange={event => edit(setAuthToken)(event.target.value)} suffix={toggle} /></label>
         <label className="dt-field"><span className="dt-field-head">ct0</span>
           <Input type={show ? 'text' : 'password'} value={ct0} disabled={busy} autoComplete="off" aria-label="ct0"
-            onChange={event => edit(setCt0)(event.target.value)} /></label>
+            onChange={event => edit(setCt0)(event.target.value)} suffix={toggle} /></label>
       </div>}
       <Hint>{t('xLogin.storeHint')}</Hint>
       {error && <p className="dt-error" role="alert">{error}</p>}
@@ -88,8 +96,11 @@ export function XAccountBar() {
   const { data, error, reload } = usePoll(() => call('GET credentials/x'), [call], 15000, 'credentials:x')
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const refresh = async () => { await Promise.all([reload(), reloadPanel().catch(() => {})]) }
   const verify = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       await call('POST credentials/x/verify')
@@ -97,16 +108,18 @@ export function XAccountBar() {
     } catch (failure) {
       notify(errorText(failure))
     } finally {
-      setBusy(false)
       await refresh()
+      busyRef.current = false
+      setBusy(false)
     }
   }
   if (!data) return error ? <p className="dt-error">{errorText(error)}</p> : <div className="dt-x-account" aria-busy="true" />
   const view: XCredentialView = data
   const { account } = view
   const state = account ? 'account' : view.configured ? 'configured' : 'none'
-  const writable = view.authToken.writable || view.ct0.writable
-  const change = <Button variant={state === 'none' ? 'primary' : 'ghost'} size="sm" disabled={busy} onClick={() => setOpen(true)}>
+  const canWrite = view.authToken.writable && view.ct0.writable
+  const canClear = [view.authToken, view.ct0].some(slot => slot.configured && slot.source === 'file' && slot.writable)
+  const change = <Button variant={state === 'none' ? 'primary' : 'ghost'} size="sm" disabled={busy || !canWrite} onClick={() => setOpen(true)}>
     {t(state === 'none' ? 'xLogin.login' : 'xLogin.change')}</Button>
   return <section className="dt-x-account" data-x-account={state}>
     <div className="dt-x-account-main">
@@ -121,10 +134,10 @@ export function XAccountBar() {
       {state !== 'none' && <Button variant={account ? 'ghost' : 'primary'} size="sm" disabled={busy} onClick={() => { void verify() }}>
         {t(account ? 'xLogin.recheck' : 'xLogin.verify')}</Button>}
       {change}
-      {state !== 'none' && writable && <ConfirmButton label={t('xLogin.logout')} title={t('xLogin.logoutTitle')}
+      {state !== 'none' && canClear && <ConfirmButton label={t('xLogin.logout')} title={t('xLogin.logoutTitle')}
         message={t('xLogin.logoutMessage')} onConfirm={async () => { await call('DELETE credentials/x'); notify(t('xLogin.loggedOutToast')); await refresh() }} />}
     </div>
-    {state !== 'none' && !writable && <Hint>{t('xLogin.envReadonly', { refs: `${view.authToken.ref} / ${view.ct0.ref}` })}</Hint>}
+    {state !== 'none' && !canClear && <Hint>{t('xLogin.envReadonly', { refs: `${view.authToken.ref} / ${view.ct0.ref}` })}</Hint>}
     <XLoginDialog open={open} onClose={() => setOpen(false)} onDone={refresh} />
   </section>
 }

@@ -6,6 +6,7 @@ import type { createRuntimeQueryIdStore as CreateQueryIdStore, runtimeQueryIds a
 import type { buildTweetCreateFeatures as BuildTweetFeatures } from '@steipete/bird/dist/lib/twitter-client-features.js'
 import { fetch as proxyFetch, ProxyAgent } from 'undici'
 import { z } from 'zod'
+import { X_COOKIE_VALUE } from './x-cookies.ts'
 
 const require = createRequire(import.meta.url)
 const Handle = z.string().regex(/^@?[A-Za-z0-9_]{1,15}$/)
@@ -14,8 +15,8 @@ const Identity = z.object({ handle: Handle, userId: Id })
 const Premium = z.object({ ext_is_blue_verified: z.boolean().optional(), is_blue_verified: z.boolean().optional() })
 const NoteTweet = z.object({ tweet_results: z.object({ result: z.object({ rest_id: Id }) }) })
 const Note = z.object({ errors: z.array(z.object({ code: z.number().optional() })).optional(),
-  data: z.object({ create_note_tweet: NoteTweet.nullish(), create_tweet: NoteTweet.nullish() }).nullish() })
-export const X_COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/
+  data: z.object({ notetweet_create: NoteTweet.nullish(), create_note_tweet: NoteTweet.nullish(), create_tweet: NoteTweet.nullish() }).nullish() })
+export { X_COOKIE_VALUE }
 export const xTextLength = (value: string): number => {
   let length = 0
   for (const char of value) length += /[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2
@@ -98,10 +99,18 @@ export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref:
       } catch { throw new BirdError() }
       const timeout = AbortSignal.timeout(5_000)
       const isBlueVerified = await web(async (request, headers) => {
-        const response = await request('https://x.com/i/api/account/verify_credentials.json?skip_status=true&include_entities=false', { headers })
-        if (!response.ok) return false
-        const account = Premium.parse(await response.json())
-        return (account.ext_is_blue_verified ?? account.is_blue_verified) === true
+        const urls = [
+          'https://x.com/i/api/1.1/account/verify_credentials.json?skip_status=true&include_entities=false&include_ext_is_blue_verified=1',
+          'https://x.com/i/api/account/verify_credentials.json?skip_status=true&include_entities=false&include_ext_is_blue_verified=1',
+        ]
+        for (const url of urls) {
+          const response = await request(url, { headers })
+          if (!response.ok) continue
+          const account = Premium.parse(await response.json())
+          const verified = account.ext_is_blue_verified ?? account.is_blue_verified
+          if (typeof verified === 'boolean') return verified
+        }
+        return false
       }, credentials, signal ? AbortSignal.any([signal, timeout]) : timeout).catch(() => false)
       signal?.throwIfAborted()
       return { ...identity, isBlueVerified, maxReplyLength: isBlueVerified ? 4000 : 280 }
@@ -110,6 +119,7 @@ export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref:
     search: (query, signal) => tweets(['search', '--json', '--', query], signal),
     thread: (id, signal) => tweets(['thread', '--json', Id.parse(id)], signal),
     async reply(id, text) {
+      const replyId = Id.parse(id)
       if (!config.cli && xTextLength(text) > 280) {
         const credentials = await cookies()
         if (text.includes(credentials.authToken) || text.includes(credentials.ct0)) throw new BirdError()
@@ -123,21 +133,27 @@ export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref:
           const cachePath = join(dirname(process.env.BIRD_QUERY_IDS_CACHE?.trim() || runtimeQueryIds.cachePath), 'superagent-note-query-id.json')
           const ids = createRuntimeQueryIdStore({ cachePath, fetchImpl: (url, init) => request(typeof url === 'string' ? url : url instanceof URL ? url.href : url.url, init) })
           const cached = await ids.getSnapshotInfo()
-          const snapshot = cached?.isFresh && cached.snapshot.ids[operation] ? cached : await ids.refresh([operation], { force: true })
+          const usedCache = Boolean(cached?.isFresh && cached.snapshot.ids[operation])
+          const snapshot = usedCache ? cached : await ids.refresh([operation], { force: true })
           const queryId = snapshot?.snapshot.ids[operation]
           if (!queryId || !/^[A-Za-z0-9_-]+$/.test(queryId)) throw new BirdError()
-          const variables = { tweet_text: text, reply: { in_reply_to_tweet_id: Id.parse(id), exclude_reply_user_ids: [] },
+          const variables = { tweet_text: text, reply: { in_reply_to_tweet_id: replyId, exclude_reply_user_ids: [] },
             dark_request: false, media: { media_entities: [], possibly_sensitive: false }, semantic_annotation_ids: [] }
-          const response = await request(`https://x.com/i/api/graphql/${queryId}/${operation}`, { method: 'POST', headers,
-            body: JSON.stringify({ variables, features: buildTweetCreateFeatures(), queryId }) })
+          const post = (qid: string) => request(`https://x.com/i/api/graphql/${qid}/${operation}`, { method: 'POST', headers,
+            body: JSON.stringify({ variables, features: buildTweetCreateFeatures(), queryId: qid }) })
+          let response = await post(queryId)
+          if (response.status === 404 && usedCache) {
+            const refreshed = (await ids.refresh([operation], { force: true }))?.snapshot.ids[operation]
+            if (refreshed && /^[A-Za-z0-9_-]+$/.test(refreshed)) response = await post(refreshed)
+          }
           if (!response.ok) throw new BirdError(response.status === 429)
           const result = Note.parse(await response.json())
-          const tweetId = (result.data?.create_note_tweet ?? result.data?.create_tweet)?.tweet_results.result.rest_id
-          if (!tweetId || result.errors?.length) throw new BirdError(result.errors?.some(error => error.code === 88))
+          const tweetId = (result.data?.notetweet_create ?? result.data?.create_note_tweet ?? result.data?.create_tweet)?.tweet_results.result.rest_id
+          if (!tweetId || result.errors?.length) throw new BirdError(result.errors?.some(error => error.code === 88 || error.code === 344))
           return `https://x.com/i/status/${tweetId}`
         }, credentials, AbortSignal.timeout(30_000))
       }
-      const output = await run(['reply', '--plain', '--', Id.parse(id), text])
+      const output = await run(['reply', '--plain', '--', replyId, text])
       return /https:\/\/(?:x|twitter)\.com\/(?:i|[A-Za-z0-9_]{1,15})\/status\/\d+/.exec(output)?.[0]
     },
   }

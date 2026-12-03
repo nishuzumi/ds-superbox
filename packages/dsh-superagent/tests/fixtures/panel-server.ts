@@ -455,7 +455,7 @@ function stopWebhookFixture() {
 function describeFakeXCredential(): XCredentialView {
   const { authTokenRef, ct0Ref } = XConfigSchema.parse(server.settings.sources.x?.config ?? {})
   const { xAccount, xEnvCredentials } = server
-  const status = xEnvCredentials ? { configured: true, writable: false, source: 'env' as const }
+  const status = xEnvCredentials ? { configured: true, writable: true, source: 'env' as const }
     : { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
   return { configured: status.configured, authToken: { ref: authTokenRef, ...status }, ct0: { ref: ct0Ref, ...status },
     ...(xAccount ? { account: xAccount } : {}) }

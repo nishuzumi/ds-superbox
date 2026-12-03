@@ -68,6 +68,7 @@ it.each([
   'Cookie: other=discard; ct0="second"; auth_token=\'first\'; other2=discard',
   `curl 'https://x.com' -H 'Cookie: auth_token=first; ct0=second'`,
   `curl 'https://x.com' \\${'\n'}    -b 'ct0=second; unrelated=ignored; auth_token=first'`,
+  `curl ^"https://x.com/^" ^\r\n  -b ^"g_state={\\"i_l\\":0}; auth_token=first; ct0=second^"`,
 ])('extracts exactly the two X cookies from %s', raw => {
   expect(extractXCookies(raw)).toEqual({ authToken: 'first', ct0: 'second' })
 })
@@ -89,17 +90,23 @@ it('selects the default CLI for short replies and the discovered CreateNoteTweet
   const executable = process.execPath
   const cookie = { authToken: 'test-session-value', ct0: 'test-csrf-value' }
   let rateLimited = false
+  let queryVersion = 1
   const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
-    if (url.startsWith('https://abs.twimg.com/')) return new Response('e.exports={queryId:"mock_note_id",operationName:"CreateNoteTweet"}')
+    if (url.startsWith('https://abs.twimg.com/')) {
+      const qid = queryVersion === 1 ? 'mock_note_id' : 'mock_note_id_v2'
+      return new Response(`e.exports={queryId:"${qid}",operationName:"CreateNoteTweet"}`)
+    }
     if (url.startsWith('https://x.com/i/api/graphql/')) {
-      expect(url).toBe('https://x.com/i/api/graphql/mock_note_id/CreateNoteTweet')
+      if (url === 'https://x.com/i/api/graphql/mock_note_id/CreateNoteTweet' && queryVersion === 2) {
+        return new Response('Not Found', { status: 404 })
+      }
       expect(init.headers).toMatchObject({ cookie: `auth_token=${cookie.authToken}; ct0=${cookie.ct0}`, 'x-csrf-token': cookie.ct0,
         authorization: expect.stringMatching(/^Bearer /) })
       expect(init.redirect).toBe('error')
-      expect(JSON.parse(String(init.body))).toMatchObject({ queryId: 'mock_note_id', variables: {
+      expect(JSON.parse(String(init.body))).toMatchObject({ variables: {
         tweet_text: '界'.repeat(141), reply: { in_reply_to_tweet_id: '123' } } })
       return rateLimited ? new Response(cookie.authToken, { status: 429 })
-        : Response.json({ data: { create_note_tweet: { tweet_results: { result: { rest_id: '456' } } } } })
+        : Response.json({ data: { notetweet_create: { tweet_results: { result: { rest_id: '456' } } } } })
     }
     expect(init.headers).not.toHaveProperty('cookie')
     return new Response('https://abs.twimg.com/responsive-web/client-web/main.js')
@@ -116,6 +123,8 @@ console.log('https://x.com/i/status/789')
     const runner = birdRunner(XConfigSchema.parse({}), async ref => ref === 'X_AUTH_TOKEN' ? cookie.authToken : cookie.ct0)
     expect(await runner.reply('123', '界'.repeat(140))).toBe('https://x.com/i/status/789')
     expect(fetchMock).not.toHaveBeenCalled()
+    expect(await runner.reply('123', '界'.repeat(141))).toBe('https://x.com/i/status/456')
+    queryVersion = 2
     expect(await runner.reply('123', '界'.repeat(141))).toBe('https://x.com/i/status/456')
     rateLimited = true
     await expect(runner.reply('123', '界'.repeat(141))).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })

@@ -555,18 +555,20 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-x-draft-count[data-over] { color: var(--dsw-alias-state-error-primary); }
 .dt-x-draft-over { font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 .dt-x-draft-actions { display: inline-flex; gap: 8px; margin-left: auto; }
-.dt-x-account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 52px; margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
+.dt-x-account { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 52px; margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
 .dt-x-account-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; font-size: 13px; }
 .dt-x-account-handle { font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dt-x-account-id { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-caption); white-space: nowrap; }
 .dt-x-account-status { color: var(--dsw-alias-label-secondary); }
 .dt-x-account-actions { display: inline-flex; gap: 8px; margin-left: auto; }
 .dt-x-account > .dt-hint { flex-basis: 100%; }
+.dt-modal.dt-x-login-modal { width: min(560px, 100%); }
+.dt-modal-root:has(.dt-x-login-modal) { align-items: flex-start; padding-top: clamp(32px, 10vh, 96px); }
 .dt-x-login { display: flex; flex-direction: column; gap: 12px; }
 .dt-x-login-steps { margin: 0; padding-left: 20px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .dt-x-login-steps ul { margin: 2px 0; padding-left: 18px; }
 .dt-x-login-mode { max-width: none; }
-.dt-x-login-pane { display: flex; flex-direction: column; gap: 8px; min-height: 140px; }
+.dt-x-login-pane { display: flex; flex-direction: column; gap: 8px; min-height: 148px; }
 .dt-x-login-detect { display: flex; gap: 8px; }
 .dt-kanban-tag-watchdog[data-tone='warning'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-state-warn-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 22%, transparent); }
 .dt-kanban-tag-watchdog[data-tone='danger'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 20%, transparent); }

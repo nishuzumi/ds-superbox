@@ -537,9 +537,15 @@ function xCredentialRoutes(runtime: HttpHost) {
         assertCurrent(current)
         store.set(xAccountKey, { refs, account })
       } else {
-        const slots = [view.authToken, view.ct0].filter(slot => slot.writable)
+        const slots = method === 'delete'
+          ? [view.authToken, view.ct0].filter(slot => slot.configured && slot.source === 'file' && slot.writable)
+          : [view.authToken, view.ct0].filter(slot => slot.writable)
         let account: XAccountProfile | undefined
-        if (method !== 'delete') {
+        if (method === 'delete') {
+          if (!slots.length && (view.authToken.configured || view.ct0.configured)) {
+            throw new RouteError(409, 'X credentials come from environment variables and cannot be cleared here')
+          }
+        } else {
           if (refs.authTokenRef === refs.ct0Ref) throw new RouteError(400, 'Use distinct references for auth_token and ct0')
           if (slots.length !== 2) throw new RouteError(409, 'Both X credential references must be writable in DSH')
           account = await verify(current, async ref => ref === refs.authTokenRef ? method.authToken : method.ct0)
@@ -566,7 +572,7 @@ function xCredentialRoutes(runtime: HttpHost) {
           }
           if (rollbackFailed) throw new RouteError(502, 'X credential update could not be fully restored')
           throw error
-        } finally { credentials.wake() }
+        } finally { if (changed > 0) credentials.wake(refs.authTokenRef) }
       }
     } finally { busy = false }
     return describe()

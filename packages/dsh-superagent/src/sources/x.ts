@@ -4,6 +4,7 @@ import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '..
 import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
 import { family, record } from '../kv.ts'
 import { BirdError, birdRunner, X_COOKIE_VALUE, xTextLength, type BirdRunner, type XIdentity, type XTweet } from './x-bird.ts'
+import { parseXCookies } from './x-cookies.ts'
 import type { SourceContext } from './host.ts'
 import type { SourceRegistry } from './registry.ts'
 
@@ -40,22 +41,8 @@ export const XCredentialsInput = z.union([
   z.strictObject({ rawCookie: z.string().min(1).max(65536) }),
 ])
 export function extractXCookies(raw: string): { authToken: string; ct0: string } {
-  const values = new Map<string, string>()
-  const header = /(?:^|\s)(?:-b|--cookie|-H|--header)(?:[=\t ]+)(?:\$)?(['"])([\s\S]*?)\1/g
-  const input = /^\s*curl\s/.test(raw) ? Array.from(raw.matchAll(header), match =>
-    /^-(?:H|-header)[=\s]/.test(match[0].trimStart()) && !/^Cookie:/i.test(match[2] ?? '') ? '' : match[2]).join(';') : raw
-  const pairs = /(?:^|;)\s*(?:Cookie:[\t ]*)?(auth_token|ct0)=([^;]*)/gi
-  for (const match of input.matchAll(pairs)) {
-    const name = match[1]!
-    if (name !== 'auth_token' && name !== 'ct0') continue
-    const value = match[2]!.replace(/^[\t ]+|[\t ]+$/g, '').replace(/^(['"])(.*)\1$/, '$2')
-    if (!X_COOKIE_VALUE.test(value) || value.length > 4096 || (values.has(name) && values.get(name) !== value)) {
-      throw new XDraftError(400, `Invalid ${name} cookie`)
-    }
-    values.set(name, value)
-  }
-  const authToken = values.get('auth_token')
-  const ct0 = values.get('ct0')
+  const { authToken, ct0, invalid } = parseXCookies(raw)
+  if (invalid) throw new XDraftError(400, `Invalid ${invalid} cookie`)
   if (!authToken) throw new XDraftError(400, 'Missing auth_token cookie')
   if (!ct0) throw new XDraftError(400, 'Missing ct0 cookie')
   return { authToken, ct0 }
