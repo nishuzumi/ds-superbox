@@ -1,0 +1,245 @@
+name: New-User E2E Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      ds_superbox_tag:
+        description: Optional DS_SUPERBOX_TAG override (defaults to latest)
+        type: string
+      truebot_tag:
+        description: Optional TRUEBOT_TAG override (defaults to latest)
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/e2e-smoke.yml'
+      - 'deploy/**'
+      - 'docs/DEPLOYMENT.md'
+  schedule:
+    - cron: '0 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mode-3-npm-plugin:
+    name: Mode 3 — npm plugin on fresh DSH
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install DSH per docs/DEPLOYMENT.md Mode 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g @deepseek-ai/dsh@0.2.1-rc.5
+          dsh --version
+      - name: Run documented one-line plugin installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/install-dsh-plugin.sh | sh
+      - name: Boot DSH web and verify Superagent plugin API
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          cookie=$(mktemp)
+          dsh_pid=""
+          cleanup() {
+            if [[ -n "$dsh_pid" ]]; then
+              kill "$dsh_pid" 2>/dev/null || true
+              wait "$dsh_pid" 2>/dev/null || true
+            fi
+            rm -f "$log" "$cookie"
+          }
+          trap cleanup EXIT
+
+          NO_COLOR=1 dsh web --host 127.0.0.1 --port 3095 --no-open >"$log" 2>&1 &
+          dsh_pid=$!
+
+          login_url=""
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$dsh_pid" 2>/dev/null; then
+              echo "dsh exited early:" >&2
+              sed -E 's/(token=|#token=)[^&[:space:]]+/\1[REDACTED]/g' "$log" >&2
+              exit 1
+            fi
+            login_url=$(grep -oE 'http://127\.0\.0\.1:3095/[^[:space:]"'"'"'<>()]*[?&]token=[^[:space:]"'"'"'<>()]+' "$log" | head -n 1 || true)
+            if [[ -n "$login_url" ]]; then
+              break
+            fi
+            sleep 1
+          done
+          if [[ -z "$login_url" ]]; then
+            echo "Timed out waiting for DSH login URL:" >&2
+            sed -E 's/(token=|#token=)[^&[:space:]]+/\1[REDACTED]/g' "$log" >&2
+            exit 1
+          fi
+
+          # Authenticate using the printed login URL (never echo it) and verify /orchestrator/api/state
+          curl -fsSL -c "$cookie" -b "$cookie" -o /dev/null "$login_url"
+          ready=""
+          for _ in $(seq 1 30); do
+            if body=$(curl -fsS -b "$cookie" -H 'X-Orchestrator-Request: 1' http://127.0.0.1:3095/orchestrator/api/state 2>/dev/null); then
+              if printf '%s' "$body" | jq -e '.masterId != null' >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [[ -z "$ready" ]]; then
+            echo "Superagent /orchestrator/api/state did not become ready:" >&2
+            sed -E 's/(token=|#token=)[^&[:space:]]+/\1[REDACTED]/g' "$log" >&2
+            exit 1
+          fi
+          echo "Mode 3 PASS: ds-superbox installed from npm and loaded in fresh DSH web."
+
+  mode-1-fullstack-gvisor:
+    name: Mode 1 — Zero-clone GHCR + gVisor full stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DS_SUPERBOX_TAG: ${{ inputs.ds_superbox_tag || 'latest' }}
+      TRUEBOT_TAG: ${{ inputs.truebot_tag || 'latest' }}
+    steps:
+      - name: Install documented prerequisites (curl, zstd) and gVisor
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl zstd jq
+          curl -fsSL https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/install-gvisor.sh | sudo sh
+      - name: Download release Compose and start full stack per docs/DEPLOYMENT.md Mode 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tag in "$DS_SUPERBOX_TAG" "$TRUEBOT_TAG"; do
+            [[ "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || { echo "Invalid image tag: $tag" >&2; exit 1; }
+          done
+          mkdir -p "$HOME/deploy-e2e"
+          cd "$HOME/deploy-e2e"
+          curl -fsSLO https://raw.githubusercontent.com/nishuzumi/ds-superbox/main/deploy/docker-compose.release.yml
+          docker compose -f docker-compose.release.yml up -d
+      - name: Verify Hub login URL, Truebot health, gVisor box, zero-trust egress, key injection & DinD
+        shell: bash
+        run: |
+          set -euo pipefail
+          cookie=$(mktemp)
+          token_file=$(mktemp)
+          chmod 0600 "$cookie" "$token_file"
+          cleanup() {
+            if [[ -s "$token_file" ]]; then
+              tok=$(cat "$token_file")
+              curl -fsS -X DELETE -H "Authorization: Bearer $tok" http://127.0.0.1:3200/v1/boxes/e2e-dind >/dev/null 2>&1 || true
+              curl -fsS -X DELETE -H "Authorization: Bearer $tok" http://127.0.0.1:3200/v1/boxes/e2e-smoke >/dev/null 2>&1 || true
+              curl -fsS -X DELETE -H "Authorization: Bearer $tok" http://127.0.0.1:3200/v1/rules/domains/e2e-httpbingo >/dev/null 2>&1 || true
+              curl -fsS -X DELETE -H "Authorization: Bearer $tok" http://127.0.0.1:3200/v1/secrets/e2e-demo >/dev/null 2>&1 || true
+            fi
+            rm -f "$cookie" "$token_file"
+          }
+          trap cleanup EXIT
+
+          # 1. Wait for documented login-url.txt
+          login_url=""
+          for _ in $(seq 1 90); do
+            if sudo test -s /var/lib/superagent/login-url.txt; then
+              login_url=$(sudo cat /var/lib/superagent/login-url.txt | head -n 1 | tr -d '\r\n')
+              if [[ "$login_url" == http://127.0.0.1:3095/* ]]; then
+                break
+              fi
+            fi
+            sleep 2
+          done
+          [[ -n "$login_url" ]] || { echo "Timed out waiting for /var/lib/superagent/login-url.txt" >&2; exit 1; }
+
+          # Authenticate against Hub (never echo login_url) and verify both plugin APIs
+          curl -fsSL -c "$cookie" -b "$cookie" -o /dev/null "$login_url"
+          curl -fsS -b "$cookie" -H 'X-Orchestrator-Request: 1' http://127.0.0.1:3095/orchestrator/api/state | jq -e '.masterId != null' >/dev/null
+          curl -fsS -b "$cookie" -H 'X-Truebot-Request: 1' http://127.0.0.1:3095/truebot/api/boxes | jq -e 'type == "array" or (.boxes | type == "array")' >/dev/null
+          echo "PASS: Hub (Superagent + Truebot console) ready and authenticated."
+
+          # 2. Verify Truebot control plane & gateway readiness
+          sudo cat /var/lib/truebot/token | tr -d '\r\n' > "$token_file"
+          token=$(cat "$token_file")
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:3200/v1/health | jq -e '.ok == true and .gateway.ready == true' >/dev/null
+          echo "PASS: sa-control and sa-gateway healthy."
+
+          # 3. Create gVisor box (sa-repo:0) and verify runtime + exec + default-deny egress
+          curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"name":"e2e-smoke","image":"sa-repo:0","network":"allowlist","allow":[]}' \
+            http://127.0.0.1:3200/v1/boxes >/dev/null
+
+          runtime=$(docker inspect --format '{{.HostConfig.Runtime}}' box-e2e-smoke)
+          [[ "$runtime" == "runsc" ]] || { echo "Expected runsc runtime, got: $runtime" >&2; exit 1; }
+
+          exec_out=$(curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"cmd":["sh","-c","id -u && node -v"]}' \
+            http://127.0.0.1:3200/v1/boxes/e2e-smoke/exec)
+          printf '%s' "$exec_out" | jq -e '.exitCode == 0 and (.stdout | test("^1000\\nv[0-9]+"))' >/dev/null
+          echo "PASS: gVisor box created, runtime=runsc, exec ok."
+
+          deny_out=$(curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"cmd":["curl","-fsS","-m","5","https://example.com"]}' \
+            http://127.0.0.1:3200/v1/boxes/e2e-smoke/exec)
+          printf '%s' "$deny_out" | jq -e '.exitCode != 0' >/dev/null
+          echo "PASS: Default-deny egress blocks unauthorized HTTPS."
+
+          # 4. Verify transparent HTTPS secret injection (zero plaintext in box)
+          secret_val="e2e-demo-header-value"
+          curl -fsS -X PUT -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d "{\"value\":\"$secret_val\"}" \
+            http://127.0.0.1:3200/v1/secrets/e2e-demo >/dev/null
+          curl -fsS -X PUT -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"hosts":["httpbingo.org"],"ports":[443],"inject":{"header":"x-demo","secret":"e2e-demo"}}' \
+            http://127.0.0.1:3200/v1/rules/domains/e2e-httpbingo >/dev/null
+          curl -fsS -X PUT -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"allow":["e2e-httpbingo"]}' \
+            http://127.0.0.1:3200/v1/boxes/e2e-smoke/allow >/dev/null
+
+          inj_out=$(curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"cmd":["sh","-c","env | grep -q e2e-demo-header-value && exit 99; curl -fsS -m 15 --retry 2 --retry-delay 1 --retry-all-errors https://httpbingo.org/headers"]}' \
+            http://127.0.0.1:3200/v1/boxes/e2e-smoke/exec)
+          printf '%s' "$inj_out" | jq -e '.exitCode == 0 and (.stdout | fromjson | .headers["X-Demo"][0] == "e2e-demo-header-value")' >/dev/null
+          echo "PASS: Transparent HTTPS secret injection verified with zero plaintext in container."
+
+          # 5. Verify Docker-in-gVisor (sa-repo-docker:0, runsc-dind)
+          curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"name":"e2e-dind","image":"sa-repo-docker:0","network":"allowlist","allow":[]}' \
+            http://127.0.0.1:3200/v1/boxes >/dev/null
+          dind_runtime=$(docker inspect --format '{{.HostConfig.Runtime}}' box-e2e-dind)
+          [[ "$dind_runtime" == "runsc-dind" ]] || { echo "Expected runsc-dind runtime, got: $dind_runtime" >&2; exit 1; }
+          dind_ready=""
+          for _ in $(seq 1 30); do
+            dind_out=$(curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+              -d '{"cmd":["docker","info","--format","{{.ServerVersion}}"]}' \
+              http://127.0.0.1:3200/v1/boxes/e2e-dind/exec)
+            if printf '%s' "$dind_out" | jq -e '.exitCode == 0 and (.stdout | test("^[0-9]+\\."))' >/dev/null 2>&1; then
+              dind_ready=1
+              break
+            fi
+            sleep 2
+          done
+          [[ -n "$dind_ready" ]] || { echo "Docker daemon inside runsc-dind box did not become ready" >&2; exit 1; }
+          echo "PASS: Docker-in-gVisor (sa-repo-docker:0, runsc-dind) verified."
+
+      - name: Dump diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          docker ps -a || true
+          if [[ -f "$HOME/deploy-e2e/docker-compose.release.yml" ]]; then
+            docker compose -f "$HOME/deploy-e2e/docker-compose.release.yml" ps || true
+            docker compose -f "$HOME/deploy-e2e/docker-compose.release.yml" logs --tail=80 2>&1 | sed -E 's/(token=|#token=|Bearer )[^&[:space:]"'"'"']+/\1[REDACTED]/g' || true
+          fi
+          docker logs --tail=80 sa-gateway 2>&1 | sed -E 's/(Bearer |Basic )[A-Za-z0-9._+/=-]+/\1[REDACTED]/g' || true
