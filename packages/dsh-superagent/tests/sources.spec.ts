@@ -24,10 +24,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const MEMBER = 'ou_alice'
+const githubWithoutReleasePolling = { enabled: true, config: { notifyReleases: false } }
 function host(overrides: Partial<SourceContextDeps> = {}) {
   const store = new Store(join(mkdtempSync(join(tmpdir(), 'sources-')), 'db.sqlite'))
   const settings = SettingsSchema.parse({ policy: { sources: { feishu: { allowed: [{ id: 'ou_alice', name: 'Alice' }], syncChat: 'oc_team' }, github: { allowed: [{ id: 'alice' }] } } }, eval: { mode: 'auto' }, sources: { feishu: { enabled: true, config: { chats: [{ chatId: 'oc_team', listen: 'mentions' }, { chatId: 'oc_observed', listen: 'all' }], directMessages: true } } } })
-  store.saveSettings(settings)
+  store.saveSettings({ ...settings, sources: { ...settings.sources, github: githubWithoutReleasePolling } })
   const board = new HealthBoard()
   const sources = new SourceRegistry(() => store.settings(), board)
   const deployment = testDeployment()
@@ -60,7 +61,7 @@ it('waits for an uninstalled source and skips one without reactions', async () =
 const healthOf = new WeakMap<SourceRegistry, HealthBoard>()
 function emptyRegistry(): SourceRegistry {
   const board = new HealthBoard()
-  const sources = new SourceRegistry(() => SettingsSchema.parse({}), board)
+  const sources = new SourceRegistry(() => SettingsSchema.parse({ sources: { github: githubWithoutReleasePolling } }), board)
   healthOf.set(sources, board)
   return sources
 }
@@ -99,6 +100,22 @@ function github(h: ReturnType<typeof host>, routes: Record<string, unknown>): st
   return reads
 }
 const bare = (reads: string[]) => reads.map(path => path.split('?')[0])
+
+it('checks watched releases during the normal GitHub round only when enabled', async () => {
+  const h = host()
+  const reads = github(h, { notifications: [], releases: [{ tag_name: 'v1', draft: false,
+    html_url: 'https://github.com/acme/widgets/releases/tag/v1', published_at: '2026-12-01T00:00:00Z' }] })
+  try {
+    await pollRound(h)
+    expect(bare(reads)).not.toContain('releases')
+    const settings = h.store.settings()
+    h.store.saveSettings({ ...settings, sources: { ...settings.sources, github: { enabled: true, config: {} } } })
+    await pollRound(h)
+    expect(bare(reads)).toContain('releases')
+    expect(h.state.get(KV.github.releaseCursor('acme/widgets'))).toEqual({ at: '2026-12-01T00:00:00.000Z', tags: ['v1'] })
+  } finally { h.store.close() }
+})
+
 describe('feishu source', () => {
   it('registers its kind without a bot, and names on its health what setup still needs', async () => {
     const run = async (overrides: Partial<SourceContextDeps>) => {
@@ -775,7 +792,7 @@ describe('github source', () => {
       const start = async (overrides: Partial<SourceContextDeps>,
         github: { enabled: boolean; config: Record<string, unknown> } = { enabled: true, config: {} }) => {
         const board = new HealthBoard()
-        const settings = SettingsSchema.parse({ sources: { github } })
+        const settings = SettingsSchema.parse({ sources: { github: { ...github, config: { notifyReleases: false, ...github.config } } } })
         const sources = new SourceRegistry(() => settings, board)
         healthOf.set(sources, board)
         const value = host({ sources, ...overrides })
@@ -1035,7 +1052,7 @@ it('reports GitHub as failing only after the configured number of consecutive fa
   expect(pollFailure(3, 3, eof)).toEqual({ state: 'error', detail: '3 consecutive failed polls; last: Error: Get "https://api.github.com/x": EOF', code: 'pollFailures', values: { count: '3', error: 'Error: Get "https://api.github.com/x": EOF' } })
   expect(githubKind.schema.parse({})).toEqual({ repositories: [], cli: '', tokenRef: 'GITHUB_TOKEN', pollSeconds: 60,
     webhookMode: 'off', webhookUrl: '',
-    failuresBeforeError: 3, observeIssues: false, observePulls: false, observeComments: false, observeCi: false })
+    failuresBeforeError: 3, observeIssues: false, observePulls: false, observeComments: false, observeCi: false, notifyReleases: true })
   expect(githubKind.fields.find(f => f.key === 'cli')?.advanced).toBe(true)
   expect(githubKind.fields.find(f => f.key === 'tokenRef')).toMatchObject({ key: 'tokenRef', type: 'text', advanced: true })
   expect(githubKind.fields.some(field => field.key === 'webhookMode' || field.key === 'webhookUrl')).toBe(false)
@@ -1082,7 +1099,7 @@ it('reports githubRepoUnset when GitHub token is configured with 0 watched repos
     },
   }
   const board = new HealthBoard()
-  const settings = SettingsSchema.parse({ sources: { github: { enabled: true, config: {} } } })
+  const settings = SettingsSchema.parse({ sources: { github: githubWithoutReleasePolling } })
   const sources = new SourceRegistry(() => settings, board)
   healthOf.set(sources, board)
   const base = host({ sources, credentials })

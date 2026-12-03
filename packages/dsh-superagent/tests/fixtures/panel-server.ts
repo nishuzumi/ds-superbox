@@ -191,6 +191,7 @@ const stateView = (): StateView => ({
   masterId: 'master', paused: server.settings.paused,
   // The panel does not read health; the service script does.
   health: {},
+  pendingXDraftCount: 0,
 })
 const settingsView = (): ApiResponse<'GET settings'> => {
   const environments = server.settings.executor.environments ?? []
@@ -444,6 +445,9 @@ function stopWebhookFixture() {
 
 const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   'GET state': { answer: stateView },
+  'GET x/drafts': { answer: () => [] },
+  'POST x/drafts/:id/send': { body: 'optional', answer: () => refuse(404, 'X draft not found') },
+  'POST x/drafts/:id/discard': { answer: () => refuse(404, 'X draft not found') },
   'GET overview': { answer: overviewView },
   'GET search': { query: ['q'], answer: async ({ query }) => {
     const q = query.q ?? ''

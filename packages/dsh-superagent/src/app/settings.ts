@@ -9,6 +9,7 @@ import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { TelegramConfigSchema } from '../sources/telegram.ts'
+import { DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
 import { resolveRoleModel } from './role-models.ts'
 import { changedPaths, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -57,6 +58,12 @@ const telegramAccountFields = (settings: SettingsValue): string => {
 const telegramAccountsChanged = (before: SettingsValue, after: SettingsValue): boolean =>
   telegramAccountFields(before) !== telegramAccountFields(after)
 
+function xAccountFields(settings: SettingsValue): string {
+  const config = settings.sources.x?.config
+  return JSON.stringify([config?.cli, config?.proxyUrl, config?.authTokenRef ?? DEFAULT_X_AUTH_TOKEN_REF,
+    config?.ct0Ref ?? DEFAULT_X_CT0_REF, config?.replyMode ?? 'draft'])
+}
+
 /** Schema parser, settings merger, and non-panel origin guard for one settings block kind. */
 interface Block {
   parse(value: unknown, sources: SourceRegistry, id: string): unknown
@@ -88,7 +95,8 @@ const BLOCKS: Record<'policy' | 'eval' | 'executor' | 'source', Block> = {
     merge: (settings, value, id) => ({ ...settings, sources: { ...settings.sources, [id]: value as SettingsValue['sources'][string] } }),
     // Only the management panel may switch source accounts or credentials/endpoints.
     guard: (current, candidate, origin) => {
-      if (origin !== 'panel' && (setupChanged(current, candidate) || telegramAccountsChanged(current, candidate) || githubWebhookChanged(current, candidate))) {
+      if (origin !== 'panel' && (setupChanged(current, candidate) || telegramAccountsChanged(current, candidate)
+        || githubWebhookChanged(current, candidate) || xAccountFields(current) !== xAccountFields(candidate))) {
         throw new UserError('panelOnlyAccounts')
       }
     },

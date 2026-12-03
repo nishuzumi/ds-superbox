@@ -12,6 +12,7 @@ import {
 import { githubLink, reactGithub, sendGithub } from './github-channel.ts'
 import type { GithubComment, PullRef } from './github-trigger.ts'
 import { observePull, pullRefsOf, readPull, type Pull } from './github-pull.ts'
+import { pollReleases } from './github-release.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
 import { KV } from '../kv.ts'
 import { cursorAt, pause, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
@@ -48,6 +49,8 @@ export const githubKind: SourceKind<GithubConfig> = {
       hint: { zh: '在 DSH 凭据服务或环境变量中查找的键名（默认 GITHUB_TOKEN）。', en: 'Reference name looked up in DSH credentials or environment variables (default GITHUB_TOKEN).' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' }, hint: { zh: 'GitHub 要求更长间隔时以 GitHub 为准。', en: 'A longer interval requested by GitHub wins.' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
+    { key: 'notifyReleases', type: 'switch', label: { zh: '发版通知', en: 'Release notifications' },
+      hint: { zh: '向关联已合并 PR 的工单原始来源发送新版本通知。', en: 'Notify original ticket channels when a new release includes their merged pull requests.' } },
     { key: 'observeIssues', type: 'switch', label: { zh: '接收仓库里的新 Issue', en: 'Receive new Issues in the repository' },
       hint: { zh: '打开后，没有 @ 智能体的新 Issue 也会收到，由策略的接收表决定是否成为候选。从打开的时候开始，不读以前的。', en: 'New Issues that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates. Starts when switched on; earlier ones are not read.' } },
     { key: 'observePulls', type: 'switch', label: { zh: '接收仓库里的新 PR', en: 'Receive new pull requests in the repository' },
@@ -442,6 +445,13 @@ export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promi
   await pollRepository(ctx, round, fallbackMentions)
   await pollTicketPulls(ctx, signal, round)
   await pollThreads(ctx, signal, round)
+  if (ctx.config<GithubConfig>(SOURCE)?.notifyReleases === true) {
+    for (const repository of watchedRepos(ctx)) {
+      if (stopped(ctx, round)) break
+      try { await pollReleases(ctx, repository, signal) }
+      catch (error) { if (!stopped(ctx, round)) round.failures.push(`${repository} releases: ${String(error)}`) }
+    }
+  }
   if ('error' in notified && !fallbackMentions) throw notified.error
   const { count, interval } = fallbackMentions ? { count: 0, interval: 60 } : (notified as { value: { count: number; interval: number } }).value
   if (signal?.aborted) return interval

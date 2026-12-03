@@ -16,12 +16,12 @@ function packaged(...parts: string[]): { path: string; text: string } {
   return { path, text }
 }
 function load(name: string) {
-  const { path, text } = packaged('skills', `dsh-superagent-${name}`, 'SKILL.md')
+  const { path, text } = name === 'x' ? packaged('skills', 'x.md') : packaged('skills', `dsh-superagent-${name}`, 'SKILL.md')
   const match = /^---\nname: ([^\n]+)\ndescription: ([^\n]+)\n---\n\n([\s\S]*)$/.exec(text)
   if (!match) throw new Error(`Invalid packaged skill: ${path}`)
   return { name: match[1]!, description: match[2]!, content: match[3]!, path }
 }
-export const bundledSkills = { feishu: load('feishu'), github: load('github') }
+export const bundledSkills = { feishu: load('feishu'), github: load('github'), x: load('x') }
 /** The worker's skill for sizing a ticket and running the plan → implement → verify workflow (registered for workers only). */
 export const workflowSkill = load('workflow')
 /** A team worker's skill (the `dispatch` executor setting): small tickets itself, any other led as a team of the roles. */

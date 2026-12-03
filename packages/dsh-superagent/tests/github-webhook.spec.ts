@@ -69,6 +69,17 @@ function signed(secret: string, body = payload, delivery = 'delivery-1', event =
   }
 }
 
+it('accepts a signed release.published delivery and wakes the GitHub source', async () => {
+  const { webhook, store, wakeSource } = setup()
+  const url = `${await mount(webhook)}${GITHUB_WEBHOOK_PATH}`
+  webhook.update({ mode: 'manual', url: manualUrl, repositories: [repo] })
+  const body = JSON.stringify({ action: 'published', repository: { full_name: repo }, release: { tag_name: 'v2.0' } })
+  const response = await fetch(url, { method: 'POST', body, headers: signed(store.get(KV.github.webhookSecret)!, body, 'release-1', 'release') })
+  expect(response.status).toBe(202)
+  expect(await response.json()).toEqual({ ok: true, accepted: true })
+  expect(wakeSource).toHaveBeenCalledExactlyOnceWith('github')
+})
+
 it('admits signed Hub deliveries without a panel session and deduplicates tracked events case-insensitively', async () => {
   const { webhook, store, wakeSource } = setup()
   const url = `${await mount(webhook)}${GITHUB_WEBHOOK_PATH}`
@@ -154,7 +165,7 @@ it('requires an owner session and same-origin marker on management routes and on
   expect(statusResponse.status).toBe(200)
   const statusBody = await statusResponse.text()
   expect(JSON.parse(statusBody)).toMatchObject({ secretConfigured: true,
-    events: ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run'] })
+    events: ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run', 'release'] })
   expect(statusBody.includes(secret)).toBe(false)
   const oldDelivery = await fetch(`${base}${GITHUB_WEBHOOK_PATH}`, { method: 'POST', body: payload, headers: signed(previous) })
   expect(oldDelivery.status).toBe(401)
@@ -206,7 +217,7 @@ it('creates and updates the managed hook over stdin, leaving other integrations 
   expect(gh.mock.calls[1]?.[0]).toEqual(['api', '--method', 'POST', path, '--input', '-'])
   const secret = store.get(KV.github.webhookSecret)!
   expect(JSON.parse(gh.mock.calls[1]![1]!)).toMatchObject({ name: 'web', active: true,
-    events: ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run'],
+    events: ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run', 'release'],
     config: { url, secret, content_type: 'json' } })
   expect(store.get(KV.github.webhookHooks)?.['acme/widgets']).toEqual({ hookId: 42, url, syncedAt: expect.any(String) })
   const newUrl = `https://moved.example.test${GITHUB_WEBHOOK_PATH}`
@@ -301,8 +312,9 @@ it('reports covered() only once every watched repository is synced or has delive
   expect((await fetch(url, { method: 'POST', body: payload, headers: signed(secret, payload, 'cov-ping', 'ping') })).status).toBe(200)
   expect(webhook.status()).toMatchObject({ lastEvent: 'ping', deliveryCount: 2 })
   expect(webhook.covered()).toBe(false)
-  // A GitHub ping covering all events marks the repo `verified` and enables `covered()`.
-  const fullPing = JSON.stringify({ repository: { full_name: repo }, hook_id: 77, hook: { events: ['*'] } })
+  // Existing manual hooks with the original seven-event selection still verify.
+  const fullPing = JSON.stringify({ repository: { full_name: repo }, hook_id: 77,
+    hook: { events: ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run'] } })
   expect((await fetch(url, { method: 'POST', body: fullPing, headers: signed(secret, fullPing, 'cov-ping-full', 'ping') })).status).toBe(200)
   expect(webhook.status().repoHooks[0]).toMatchObject({ status: 'verified', hookId: 77 })
   expect(webhook.covered()).toBe(true)

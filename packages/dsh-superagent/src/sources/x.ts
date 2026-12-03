@@ -1,0 +1,189 @@
+/** X source configuration, inbound trigger conversion, and the shared draft/auto reply path. */
+import { z } from 'zod'
+import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
+import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
+import { family, record } from '../kv.ts'
+import { birdRunner, type BirdRunner, type XTweet } from './x-bird.ts'
+import type { SourceContext } from './host.ts'
+import type { SourceRegistry } from './registry.ts'
+
+export const X_SOURCE = 'x'
+const handle = z.string().trim().regex(/^@?[A-Za-z0-9_]{1,15}$/)
+export const normalizeHandle = (value: string): string => value.replace(/^@/, '').toLowerCase()
+export const XConfigSchema = z.strictObject({
+  cli: z.string().trim().min(1).max(500).optional(),
+  authTokenRef: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_AUTH_TOKEN_REF),
+  ct0Ref: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_CT0_REF),
+  proxyUrl: z.url({ protocol: /^https?$/ }).optional(),
+  mentions: z.boolean().default(true),
+  queries: z.array(z.strictObject({ query: z.string().trim().min(1).max(512),
+    repository: z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/), name: z.string().trim().max(100).optional() })).max(32).default([]),
+  pollSeconds: z.number().int().min(30).max(600).default(90),
+  failuresBeforeError: z.number().int().min(1).max(20).default(3),
+  blockedHandles: z.array(z.union([handle, z.strictObject({ id: handle })])
+    .transform(value => typeof value === 'string' ? { id: value } : value)).max(256).default([]),
+  replyMode: z.enum(['draft', 'auto']).default('draft'),
+  maxRepliesPerHour: z.number().int().min(1).max(120).default(10),
+})
+export type XConfig = z.infer<typeof XConfigSchema>
+export const XAllowedId = handle
+export const XDraftStatus = z.enum(['pending', 'sent', 'discarded'])
+export interface XDraft {
+  id: string; threadKey: string; ticketId?: string; replyToTweetId: string; conversationId: string; authorHandle: string
+  text: string; createdAt: string; status: z.infer<typeof XDraftStatus>; sentAt?: string; sentUrl?: string; error?: string
+}
+export interface XReplies {
+  list(filter?: { threadKey?: string; ticketId?: string; status?: XDraft['status'] }): XDraft[]
+  outbound(message: OutboundMessage): Promise<'sent' | 'gone'>
+  send(id: string, text?: string): Promise<XDraft>
+  discard(id: string): XDraft
+}
+export const xDraftServices = new WeakMap<SourceRegistry, XReplies>()
+const draftKey = family<XDraft>('x-draft:')
+const sentKey = record<string[]>('x-sent')
+const attemptsKey = record<number[]>('x-send-attempts')
+const seenKey = record<string[]>('x-seen-tweets')
+const triggerId = (id: string) => `x:${id}`
+export const tweetUrl = (author: string, id: string) => `https://x.com/${normalizeHandle(author)}/status/${id}`
+export const runnerFor = (ctx: SourceContext, config: XConfig): BirdRunner => birdRunner(config, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
+
+export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRunner, signal?: AbortSignal): Promise<void> {
+  const account = await runner.whoami(signal)
+  const seen = new Set(ctx.state.get(seenKey) ?? [])
+  const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
+  const mentions = config.mentions ? await runner.mentions(signal) : []
+  const addressed = new Set(mentions.map(tweet => tweet.id))
+  const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
+  for (const query of config.queries) {
+    for (const tweet of await runner.search(query.query, signal)) {
+      if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
+    }
+  }
+  for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
+    signal?.throwIfAborted()
+    const authorHandle = normalizeHandle(tweet.author.username)
+    if (tweet.authorId === account.userId || authorHandle === normalizeHandle(account.handle) || blocked.has(authorHandle)
+      || seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) continue
+    const conversationId = tweet.conversationId ?? tweet.id
+    const channel = { source: X_SOURCE, thread: `x:${conversationId}`, address: { conversationId, replyToTweetId: tweet.id, authorHandle } }
+    const trigger: Trigger = {
+      id: triggerId(tweet.id), source: X_SOURCE, threads: [{ source: X_SOURCE, id: conversationId }],
+      actor: { source: X_SOURCE, id: authorHandle, username: authorHandle }, human: true,
+      ...addressed.has(tweet.id) ? { addressed: 'mention' as const } : {},
+      at: isoTime(new Date(tweet.createdAt).toISOString()), text: tweet.text, channel, url: tweetUrl(authorHandle, tweet.id),
+      meta: { stream: query ? 'queries' : 'mentions', ...query ? { query: query.query, defaultRepository: query.repository } : {},
+        ...tweet.inReplyToStatusId ? { parentId: tweet.inReplyToStatusId } : {} },
+    }
+    await ctx.receive(trigger)
+    seen.add(tweet.id)
+    ctx.state.set(seenKey, [...seen].slice(-2048))
+  }
+}
+
+/** An actionable HTTP error from draft operations. */
+export class XDraftError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+export function truncateXReply(input: string): string {
+  const text = input.trim()
+  const length = (value: string) => Array.from(value).reduce((sum, char) => sum + (/[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2), 0)
+  if (length(text) <= 280) return text
+  const urls = text.match(/https?:\/\/[^\s<>()]+/g) ?? []
+  let suffix = ''
+  for (const url of urls) {
+    if (length(suffix) + length(url) + 1 <= 279) suffix += `\n${url}`
+  }
+  let remaining = 279 - length(suffix)
+  let prefix = ''
+  for (const char of text.replace(/https?:\/\/[^\s<>()]+/g, '')) {
+    remaining -= length(char)
+    if (remaining < 0) break
+    prefix += char
+  }
+  return `${prefix.trimEnd()}…${suffix}`
+}
+
+export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => boolean,
+  makeRunner: (config: XConfig) => BirdRunner = config => runnerFor(ctx, config)): XReplies {
+  let sending = false
+  const state = ctx.state
+  function get(id: string) {
+    const draft = state.get(draftKey(id))
+    if (!draft) throw new XDraftError(404, 'X draft not found')
+    return draft
+  }
+  function target(channel: ChannelRef) {
+    const { conversationId, replyToTweetId, authorHandle } = channel.address
+    if (channel.source !== X_SOURCE || !conversationId || !replyToTweetId || !authorHandle || channel.thread !== `x:${conversationId}` || !allowed(channel)) return undefined
+    const original = ctx.triggers.get(triggerId(replyToTweetId))?.channel
+    if (original?.thread !== channel.thread || original.address.authorHandle !== authorHandle || original.address.replyToTweetId !== replyToTweetId) return undefined
+    return { conversationId, replyToTweetId, authorHandle }
+  }
+  async function deliver(id: string, tweetId: string, text: string, config: XConfig) {
+    const sent = state.get(sentKey) ?? []
+    if (sent.includes(id)) return undefined
+    const now = Date.now()
+    const attempts = (state.get(attemptsKey) ?? []).filter(at => now - at < 3600_000)
+    if (sending || attempts.length >= config.maxRepliesPerHour || now - (attempts.at(-1) ?? -Infinity) < 30_000) {
+      throw new XDraftError(429, 'X reply rate limit reached')
+    }
+    if (!text) throw new XDraftError(400, 'X reply text is empty')
+    sending = true
+    try {
+      state.set(attemptsKey, [...attempts, now])
+      const url = await makeRunner(config).reply(tweetId, text)
+      state.set(sentKey, [...sent, id].slice(-2048))
+      return url
+    } finally { sending = false }
+  }
+  return {
+    list(filter: { threadKey?: string; ticketId?: string; status?: XDraft['status'] } = {}): XDraft[] {
+      return state.keys(draftKey).flatMap(key => {
+        const draft = state.get(key)
+        return draft && (!filter.threadKey || draft.threadKey === filter.threadKey) && (!filter.ticketId || draft.ticketId === filter.ticketId)
+          && (!filter.status || draft.status === filter.status) ? [draft] : []
+      }).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    },
+    async outbound(message: OutboundMessage): Promise<'sent' | 'gone'> {
+      if (state.get(draftKey(message.id)) || state.get(sentKey)?.includes(message.id)) return 'sent'
+      const address = target(message.channel)
+      if (!address) return 'gone'
+      const config = ctx.config<XConfig>(X_SOURCE)
+      if (!config) throw new XDraftError(409, 'The X Source is disabled')
+      const text = truncateXReply(message.text)
+      if (config.replyMode === 'draft') {
+        state.set(draftKey(message.id), { id: message.id, threadKey: `x:${address.conversationId}`, ...address,
+          ...message.ticketId ? { ticketId: message.ticketId } : {}, text, createdAt: new Date().toISOString(), status: 'pending' })
+      } else await deliver(message.id, address.replyToTweetId, text, config)
+      return 'sent'
+    },
+    async send(id: string, edit?: string): Promise<XDraft> {
+      const draft = get(id)
+      if (draft.status === 'sent') return draft
+      if (draft.status !== 'pending' || sending) throw new XDraftError(409, 'X draft cannot be sent now')
+      const config = ctx.config<XConfig>(X_SOURCE)
+      if (!config || !target({ source: X_SOURCE, thread: draft.threadKey, address: { conversationId: draft.conversationId,
+        replyToTweetId: draft.replyToTweetId, authorHandle: draft.authorHandle } })) throw new XDraftError(409, 'X reply target is unavailable')
+      const text = truncateXReply(edit ?? draft.text)
+      try {
+        const url = await deliver(id, draft.replyToTweetId, text, config)
+        const { error: _error, ...prior } = draft
+        const updated: XDraft = { ...prior, text, status: 'sent', sentAt: new Date().toISOString(), ...url ? { sentUrl: url } : {} }
+        state.set(draftKey(id), updated)
+        return updated
+      } catch (error) {
+        state.set(draftKey(id), { ...draft, error: error instanceof Error ? error.message : 'X reply failed' })
+        throw error
+      }
+    },
+    discard(id: string): XDraft {
+      const draft = get(id)
+      if (draft.status === 'discarded') return draft
+      if (draft.status !== 'pending' || sending) throw new XDraftError(409, 'X draft cannot be discarded now')
+      const updated: XDraft = { ...draft, status: 'discarded' }
+      state.set(draftKey(id), updated)
+      return updated
+    },
+  }
+}

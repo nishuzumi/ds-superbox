@@ -57,6 +57,8 @@ export const KV = {
     webhookSecret: record<string>('github-webhook-secret'),
     webhookHooks: record<Record<string, { hookId: number; url: string; syncedAt: string }>>('github-webhook-hooks'),
     cursor: family<string, [item: number | string]>('github-cursor:'),
+    releaseCursor: family<{ at: string; tags: string[] }, [repository: string]>('github-release-cursor:'),
+    releaseNotice: family<boolean, [identity: string]>('github-release-notice:'),
     stream: family<{ since: string; started: Record<string, string>; etag?: string }, [stream: string]>('github-stream:'),
     branchCi: record<{ branch?: string; failures?: string[]; revision: number }>('github-branch-ci'),
     branchCiRepo: family<{ branch?: string; failures?: string[]; revision: number }, [repository: string]>('github-branch-ci:'),

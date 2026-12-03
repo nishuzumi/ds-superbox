@@ -15,6 +15,8 @@ import type { SourceStatusView } from './views/sources.ts'
 import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } from './views/threads.ts'
 import type { TicketListView } from './views/tickets.ts'
 import type { CredentialSource } from '../infra/credentials.ts'
+import type { XDraft } from '../sources/x.ts'
+export type { XDraft } from '../sources/x.ts'
 import type { RuntimeConfigSyncResult, VmTemplateSummary, VmView } from './vm-host.ts'
 import type { GithubWebhookMode, RepoVmPolicy } from '../deployment.ts'
 export type { RepoVmPolicy, RepoVmMode } from '../deployment.ts'
@@ -201,6 +203,9 @@ export interface TunnelsView {
 
 export interface Api {
   'GET state': { response: StateView }
+  'GET x/drafts': { query?: { threadKey?: string; ticketId?: string; status?: XDraft['status'] }; response: XDraft[] }
+  'POST x/drafts/:id/send': { body?: { text?: string }; response: XDraft }
+  'POST x/drafts/:id/discard': { response: XDraft }
   'GET overview': { query?: { refresh?: '1' }; response: OverviewView }
   'GET search': { query: { q: string }; response: SearchView }
   'GET sources': { response: SourceStatusView[] }

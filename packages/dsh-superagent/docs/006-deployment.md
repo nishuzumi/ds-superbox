@@ -237,6 +237,16 @@ If GitHub reports `manual_required`, configure the repository webhook in GitHub 
 
 Accepted deliveries wake the GitHub poller to fetch changes under the existing admission policy. When the webhook is ready, scheduled polling continues at a minimum interval of five minutes.
 
+The managed hook also subscribes to Releases. Select Releases in a manual hook for immediate delivery of `release.published`. Scheduled polling still checks manual hooks that use the original event selection. The GitHub source setting `notifyReleases` defaults to `true` and records a baseline on its first check for each repository.
+
+### X source and reply drafts
+
+Enable the X source in the management panel. Store its cookies in DSH credentials under `X_AUTH_TOKEN` and `X_CT0`, or select different names with `authTokenRef` and `ct0Ref`. The plugin uses the installed package's Bird CLI by default. `cli` can select an alternate executable and `proxyUrl` supplies the Bird process's HTTP and HTTPS proxy.
+
+`replyMode` defaults to `draft`. Owners can list drafts using `GET /orchestrator/api/x/drafts`, optionally filtered by `threadKey`, `ticketId` and `status`. Send with `POST /orchestrator/api/x/drafts/:id/send` and an optional `{"text":"..."}` body, or discard with `POST /orchestrator/api/x/drafts/:id/discard`. Both actions return the draft with its current status. `GET /orchestrator/api/state` exposes `pendingXDraftCount`.
+
+`replyMode: auto` allows the outbox to send directly to a recorded tweet. Sending limits apply in both modes, with a 30-second minimum interval and `maxRepliesPerHour` defaulting to `10`.
+
 ## Setup checks
 
 Setup uses the DeepSeek Harness subprocess service, as worker shells do. It removes environment variables whose names contain KEY, PASSWORD, SECRET or TOKEN.

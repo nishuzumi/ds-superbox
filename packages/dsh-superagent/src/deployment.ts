@@ -87,6 +87,7 @@ export const GithubConfigSchema = GithubAccountsSchema.extend({
   observePulls: z.boolean().default(false),
   observeComments: z.boolean().default(false),
   observeCi: z.boolean().default(false),
+  notifyReleases: z.boolean().default(true),
 })
 
 type RepoPolicySettings = { sources: Record<string, { config: Record<string, unknown> }> }

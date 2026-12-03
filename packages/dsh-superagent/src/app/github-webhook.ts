@@ -18,7 +18,8 @@ export const GITHUB_WEBHOOK_PATH = '/orchestrator/webhooks/github'
 const TUNNEL_PATH = '/webhooks/github'
 const HEALTH_PATH = '/__webhook_health'
 const BODY_LIMIT = 1024 * 1024
-const EVENTS = ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run']
+const REQUIRED_EVENTS = ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'check_suite', 'check_run']
+const EVENTS = [...REQUIRED_EVENTS, 'release']
 const TRACKED_EVENTS = new Set(EVENTS)
 const HookId = z.object({ id: z.number().int().positive() })
 const Hook = HookId.extend({ config: z.object({ url: z.string().optional() }) })
@@ -230,7 +231,7 @@ export class GithubWebhookManager {
       if (key && canonical) {
         const hookId = typeof payload?.hook_id === 'number' && Number.isInteger(payload.hook_id) && payload.hook_id > 0 ? payload.hook_id : undefined
         const events = Array.isArray(payload?.hook?.events) ? payload.hook.events.filter((e): e is string => typeof e === 'string') : null
-        const missing = events && !events.includes('*') ? EVENTS.filter(e => !events.includes(e)) : []
+        const missing = events && !events.includes('*') ? REQUIRED_EVENTS.filter(e => !events.includes(e)) : []
         if (missing.length > 0) {
           const wasCovered = this.covered()
           this.repoResults.set(key, { repository: canonical, status: 'error', ...(hookId ? { hookId } : {}),

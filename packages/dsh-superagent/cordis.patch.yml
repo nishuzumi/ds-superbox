@@ -12,6 +12,8 @@
     # Optional Telegram Source; off by default until enabled in Settings -> Source.
     - id: dsh-superagent-telegram
       name: ds-superbox/telegram-watch
+    - id: dsh-superagent-x
+      name: ds-superbox/x-watch
     # Local tasks submitted in the panel or over its HTTP routes; needs neither GitHub nor Feishu.
     - id: dsh-superagent-local
       name: ds-superbox/local-watch

@@ -30,11 +30,11 @@ const presetOf = (rows: readonly Row[], id: string) => rows.map(row => row.confi
 
 it('defines the worker preset Executor Sessions run under, with a shell that moves long commands to the background', async () => {
   const rows = await patched()
-  expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-feishu', 'dsh-superagent-telegram', 'dsh-superagent-local', 'dsh-superagent-chat', 'dsh-superagent-worker-preset',
+  expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-feishu', 'dsh-superagent-telegram', 'dsh-superagent-x', 'dsh-superagent-local', 'dsh-superagent-chat', 'dsh-superagent-worker-preset',
     'dsh-superagent-worker-team-preset', 'dsh-superagent-router-preset', 'dsh-superagent-template-builder-preset'])
-  expect(rows.slice(0, 6).map(row => row.name)).toEqual([
+  expect(rows.slice(0, 7).map(row => row.name)).toEqual([
     'ds-superbox', 'ds-superbox/github-watch', 'ds-superbox/feishu-watch',
-    'ds-superbox/telegram-watch', 'ds-superbox/local-watch', 'ds-superbox/chat-watch',
+    'ds-superbox/telegram-watch', 'ds-superbox/x-watch', 'ds-superbox/local-watch', 'ds-superbox/chat-watch',
   ])
   const feishuRow = rows.find(row => row.id === 'dsh-superagent-feishu')!
   const telegramRow = rows.find(row => row.id === 'dsh-superagent-telegram')!

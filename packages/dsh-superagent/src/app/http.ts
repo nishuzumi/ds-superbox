@@ -35,6 +35,7 @@ import type { Commands } from '../infra/commands.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
+import { XDraftError, XDraftStatus, xDraftServices } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
@@ -150,6 +151,7 @@ function failure(error: unknown): [number, Record<string, unknown>] {
   }
   if (error instanceof SetupError) return [400, { error: error.message, setup: error.problem }]
   if (error instanceof RouteError) return [error.status, { error: error.message }]
+  if (error instanceof XDraftError) return [error.status, { error: error.message }]
   if (error instanceof GithubWebhookSelectionError) return [400, { error: error.message }]
   if (error instanceof VmError) return [error.status, { error: error.message }]
   if (error instanceof UserError) return [error.missing ? 404 : 400, { error: error.message, code: error.code, values: error.values }]
@@ -173,7 +175,8 @@ export function stateView(runtime: HttpHost) {
   const settings = runtime.store.settings()
   return { setup: setupView(runtime), load: { ...executorLoad(runtime.store, runtime.executor.activeCount()),
     maxWorkers: settings.executor.maxWorkers, vms: runtime.executor.environmentLoad() },
-    masterId: runtime.masterId, paused: settings.paused, health: runtime.health }
+    masterId: runtime.masterId, paused: settings.paused, health: runtime.health,
+    pendingXDraftCount: xDraftServices.get(runtime.sources)?.list({ status: 'pending' }).length ?? 0 }
 }
 const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links(),
   ...(runtime.configured?.() ? { repositories: runtime.deployment.repositories } : {}) })
@@ -754,6 +757,11 @@ async function assertPreviewWritable(host: VmHost, id: string) {
 
 function routes(ctx: Context, runtime: HttpHost): Routes {
   const { store } = runtime
+  const xDrafts = () => {
+    const service = xDraftServices.get(runtime.sources)
+    if (!service) throw new RouteError(404, 'The X Source is not installed')
+    return service
+  }
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
   const previewHost = (id: string) => {
     if (!previewId.test(id)) throw new RouteError(400, 'Invalid preview ID')
@@ -789,6 +797,15 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
   }
   return {
     'GET state': () => stateView(runtime),
+    'GET x/drafts': ({ query }) => xDraftServices.get(runtime.sources)?.list({
+      ...(query.threadKey ? { threadKey: query.threadKey } : {}), ...(query.ticketId ? { ticketId: query.ticketId } : {}),
+      ...(query.status !== undefined ? { status: XDraftStatus.parse(query.status) } : {}),
+    }) ?? [],
+    'POST x/drafts/:id/send': async ({ params, body }) => {
+      const input = z.strictObject({ text: z.string().trim().min(1).max(16_384).optional() }).parse((await body(65_536, true)) ?? {})
+      return xDrafts().send(params.id, input.text)
+    },
+    'POST x/drafts/:id/discard': ({ params }) => xDrafts().discard(params.id),
     'GET overview': async ({ query }) => {
       const settings = store.settings()
       if (query.refresh === '1') invalidateGuide()
@@ -1353,6 +1370,7 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         catch { if (!res.headersSent) json(res, 503, { error: 'Webhook unavailable' }) }
         return
       }
+      if (/^\/orchestrator\/x\/drafts(?:\/|$)/.test(url.pathname)) url.pathname = url.pathname.replace('/orchestrator/', '/orchestrator/api/')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
       // A host composed without DSH's Connection service (test fixtures) can only listen on loopback, checked above.
       const service = connection()
@@ -1362,10 +1380,11 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         && /^\/orchestrator\/api\/(vms|template-sessions)(\/|$)/.test(url.pathname)
       const webhookAdmin = /^\/orchestrator\/api\/github\/webhook(?:\/|$)/.test(url.pathname)
       const tunnelAdmin = /^\/orchestrator\/api\/tunnels(?:\/|$)/.test(url.pathname)
+      const xDraftAdmin = /^\/orchestrator\/api\/x\/drafts(?:\/|$)/.test(url.pathname)
       const memoryAdmin = (req.method === 'POST' || req.method === 'DELETE')
         && /^\/orchestrator\/api\/agents\/[^/]+\/memory\/(reflect|observations(?:\/|$))/.test(url.pathname)
       const teamAdmin = req.method === 'PUT' && /^\/orchestrator\/api\/agents\/[^/]*\/team$/.test(url.pathname)
-      const refused = service || speculativeWrite || vmAdminWrite || webhookAdmin || tunnelAdmin || memoryAdmin || teamAdmin ? ownerRejection(service, req) : undefined
+      const refused = service || speculativeWrite || vmAdminWrite || webhookAdmin || tunnelAdmin || xDraftAdmin || memoryAdmin || teamAdmin ? ownerRejection(service, req) : undefined
       if (refused !== undefined) { json(res, refused, { error: refused === 403 ? 'Owner access required' : 'Authentication required' }); return }
       try {
         await runtime.ready
