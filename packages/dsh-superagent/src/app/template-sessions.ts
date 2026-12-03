@@ -60,6 +60,8 @@ export interface TemplateBuildSession {
   id: string
   box: string
   baseImage: string
+  memoryMB?: number
+  cpus?: number
   availableTemplates?: TemplateCatalogEntry[]
   recommendedBaseImage?: string
   recommendedBaseReason?: string
@@ -814,7 +816,7 @@ export class TemplateSessions {
   }
 
   /** Creates the builder box and native DSH Session, then delivers the initial instruction if given. */
-  async create(input: { baseImage?: string; github?: string; prompt?: string }): Promise<TemplateBuildSession> {
+  async create(input: { baseImage?: string; github?: string; prompt?: string; memoryMB?: number; cpus?: number }): Promise<TemplateBuildSession> {
     this.ensureConfigured()
     this.install()
     const baseImage = input.baseImage?.trim() || 'sa-repo:0'
@@ -830,6 +832,18 @@ export class TemplateSessions {
       }
     }
 
+    const policy = await this.deps.adminTruebot('GET', '/v1/policy', undefined, 10_000).catch(() => undefined)
+    const limits = policy?.status === 200 ? policy.body?.limits : undefined
+    const maxMemoryMB = Number.isFinite(limits?.memoryMB) && limits.memoryMB >= 256 ? Math.min(65_536, Math.floor(limits.memoryMB)) : 8192
+    const maxCpus = Number.isFinite(limits?.cpus) && limits.cpus >= 0.5 ? Math.min(64, limits.cpus) : 4
+    const { memoryMB = Math.min(6144, maxMemoryMB), cpus = Math.min(4, maxCpus) } = input
+    if (input.memoryMB !== undefined && (!Number.isInteger(memoryMB) || memoryMB < 256 || memoryMB > maxMemoryMB)) {
+      throw new VmError(400, `memoryMB must be an integer between 256 and ${maxMemoryMB}`)
+    }
+    if (input.cpus !== undefined && (!Number.isFinite(cpus) || cpus < 0.5 || cpus > maxCpus)) {
+      throw new VmError(400, `cpus must be between 0.5 and ${maxCpus}`)
+    }
+
     const ghToken = (await this.deps.resolveGithubToken?.())?.trim()
     const hasGithubToken = Boolean(ghToken)
     if (ghToken) {
@@ -842,7 +856,7 @@ export class TemplateSessions {
     const res = await this.deps.adminTruebot(
       'POST',
       '/v1/template-builders',
-      { name: box, baseImage, ...(hasGithubToken ? { githubAuth: true } : {}) },
+      { name: box, baseImage, memoryMB, cpus, ...(hasGithubToken ? { githubAuth: true } : {}) },
       120_000,
     )
     if (res.status !== 200 && res.status !== 201) {
@@ -891,6 +905,8 @@ export class TemplateSessions {
       id,
       box,
       baseImage,
+      memoryMB: res.body?.resources?.memoryMB ?? memoryMB,
+      cpus: res.body?.resources?.cpus ?? cpus,
       ...(availableTemplates ? { availableTemplates } : {}),
       dshSessionId,
       ...(trimmedGithub

@@ -472,8 +472,11 @@ it('syncs write-only gateway GitHub secrets, starts template builder with github
   expect(JSON.parse(postBuilder.rawBody.toString('utf8'))).toEqual({
     name: created.box,
     baseImage: 'sa-repo:0',
+    memoryMB: 6144,
+    cpus: 4,
     githubAuth: true,
   })
+  expect(created).toMatchObject({ memoryMB: 6144, cpus: 4 })
   expect(logs.join('\n')).not.toContain(fakeGithubToken)
   expect(JSON.stringify(sessions.get(created.id))).not.toContain(fakeGithubToken)
 
@@ -725,6 +728,10 @@ it('synthesizes fallback Dockerfile omitting git clone /tmp/repo & pure reads, s
     preferredModel: () => ({ provider: 'magpie', model: 'claude' }),
     adminTruebot: async (method, path, body, timeoutMs) => {
       controlCalls.push({ method, path, body })
+      if (method === 'GET' && path === '/v1/policy') {
+        expect(timeoutMs).toBe(10_000)
+        return { status: 200, body: { limits: { memoryMB: 4096, cpus: 2 } } }
+      }
       if (method === 'GET' && path === '/v1/templates') {
         expect(timeoutMs).toBe(15_000)
         if (catalogMode === 'unavailable') throw new Error('catalog unavailable')
@@ -772,6 +779,11 @@ it('synthesizes fallback Dockerfile omitting git clone /tmp/repo & pure reads, s
   const created = await sessions.create({
     baseImage: 'sa-repo:0',
     prompt: '请安装 Python 3.12 与 uv',
+  })
+  expect(created).toMatchObject({ memoryMB: 4096, cpus: 2 })
+  expect(controlCalls).toContainEqual({
+    method: 'POST', path: '/v1/template-builders',
+    body: { name: created.box, baseImage: 'sa-repo:0', memoryMB: 4096, cpus: 2 },
   })
   // Startup orphan sweep ran during install(): orphan tbs-89787c50 archived & deleted, user vm-view untouched!
   await vi.waitFor(() => {

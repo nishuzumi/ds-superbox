@@ -7,6 +7,7 @@ import { ownerRejection, registerHttp } from '../src/app/http.ts'
 import { AgentRegistry } from '../src/app/agents.ts'
 import { AgentMemoryStore } from '../src/app/memory.ts'
 import { Store } from '../src/app/store.ts'
+import { TemplateSessions } from '../src/app/template-sessions.ts'
 import { UserError } from '../src/core/index.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
@@ -269,6 +270,53 @@ it('returns 404 for the removed VM dependency installation route and requires ow
   expect(await loopbackNoConn('POST', 'vms/vm1/bind', { github: '' })).toMatchObject({ status: 401 })
   expect(await loopbackNoConn('POST', 'template-sessions', {})).toMatchObject({ status: 401 })
   expect(await loopbackNoConn('DELETE', 'template-sessions/s1')).toMatchObject({ status: 401 })
+})
+
+it('validates template builder quotas and persists the applied resources', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'template-quota-http-'))
+  const store = new Store(join(dir, 'db'))
+  try {
+    const applied = { memoryMB: 2048, cpus: 1 }
+    const createBuilder = vi.fn((_body: unknown) => ({ status: 201, body: { resources: applied } }))
+    const release = () => () => {}
+    const agent = { ctx: { systemPrompt: { section: release }, tools: { register: release, restrict: release, get: () => undefined } } }
+    const deps = {
+      context: {
+        on: release,
+        workspaceRegistry: { create: async () => ({ id: 'ws-builder' }) },
+        sessionController: { create: async () => {}, resolveAgent: async () => ({ agent }), rename: async () => {} },
+      } as never,
+      store,
+      stateDir: dir,
+      configured: () => true,
+      preferredModel: () => undefined,
+      adminTruebot: async (_method: string, path: string, body?: unknown) => {
+        if (path === '/v1/policy') return { status: 200, body: { limits: { memoryMB: 4096, cpus: 2 } } }
+        if (path === '/v1/template-builders') return createBuilder(body)
+        return { status: 404, body: {} }
+      },
+      log: () => {},
+    }
+    const call = serve({ templateSessions: new TemplateSessions(deps) }, '127.0.0.1', connection)
+    const post = (body: unknown) => call('POST', 'template-sessions', body, { cookie: 'owner' })
+
+    for (const [field, value] of [['memoryMB', 255], ['memoryMB', 256.5], ['memoryMB', 65_537], ['cpus', 0.49], ['cpus', 65]] as const) {
+      expect(await post({ [field]: value })).toMatchObject({ status: 400, body: { issues: [{ path: field }] } })
+    }
+    expect(await post({ memoryMB: 4097 })).toMatchObject({ status: 400, body: { error: expect.stringContaining('4096') } })
+    expect(await post({ cpus: 2.5 })).toMatchObject({ status: 400, body: { error: expect.stringContaining('between 0.5 and 2') } })
+    expect(createBuilder).not.toHaveBeenCalled()
+
+    const requested = { memoryMB: 3072, cpus: 1.5 }
+    const response = await post(requested)
+    expect(response).toMatchObject({ status: 200, body: { session: applied } })
+    const session = response.body.session as { id: string; box: string }
+    expect(createBuilder).toHaveBeenCalledExactlyOnceWith({ name: session.box, baseImage: 'sa-repo:0', ...requested })
+    expect(new TemplateSessions(deps).get(session.id)).toMatchObject(applied)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 it('manages X credentials through owner-only same-origin routes and keeps the account limit in state', async () => {

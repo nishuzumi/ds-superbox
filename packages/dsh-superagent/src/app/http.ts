@@ -1257,6 +1257,8 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
         baseImage: z.string().trim().max(120).optional(),
         github: z.string().trim().max(200).optional(),
         prompt: z.string().trim().max(16_000).optional(),
+        memoryMB: z.number().int().min(256).max(65_536).optional(),
+        cpus: z.number().min(0.5).max(64).optional(),
       }).strict().parse(await body(32_768))
       return { session: await templateSessionsOf(runtime).create(request) }
     },

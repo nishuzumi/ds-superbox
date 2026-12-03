@@ -291,7 +291,7 @@ export interface Api {
   'POST vms/:id/update': { body: { version: string }; response: { id: string; before: string | null; after: string | null; runtime: string; ms: number } }
   /** Environment template builder sessions (template-sessions.ts). */
   'GET template-sessions': { response: { sessions: TemplateBuildSession[] } }
-  'POST template-sessions': { body: { baseImage?: string; github?: string; prompt?: string }; response: { session: TemplateBuildSession } }
+  'POST template-sessions': { body: { baseImage?: string; github?: string; prompt?: string; memoryMB?: number; cpus?: number }; response: { session: TemplateBuildSession } }
   'GET template-sessions/:id': { response: { session: TemplateBuildSession } }
   'POST template-sessions/:id/messages': { body: { text: string }; response: { session: TemplateBuildSession } }
   'POST template-sessions/:id/commit': { body: { name: string; tag?: string; description?: string; dockerfile?: string; cleanup?: boolean; destroyBox?: boolean; allow?: string[] }; response: { template: TemplateRecord } }

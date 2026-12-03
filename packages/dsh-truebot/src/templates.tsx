@@ -63,6 +63,8 @@ export interface TemplateBuildSession {
   recommendedBaseImage?: string
   recommendedBaseReason?: string
   recommendedAllow?: string[]
+  memoryMB?: number
+  cpus?: number
 }
 
 export interface StudioIntent {
@@ -183,6 +185,34 @@ export type RulePolicy = {
   domains?: Record<string, { hosts?: string[]; inject?: unknown; description?: string }>
   routes?: Record<string, { description?: string }>
   destinations?: Record<string, { description?: string }>
+  limits?: { memoryMB?: number; cpus?: number; defaultMemoryMB?: number; defaultCpus?: number }
+}
+
+const MEMORY_PRESETS = [2048, 4096, 6144, 8192, 12288, 16384]
+const CPU_PRESETS = [1, 2, 4, 6, 8]
+
+function formatMemoryLabel(mb: number): string {
+  return `${Number((mb / 1024).toFixed(2))} GB`
+}
+
+function formatBuilderResources(memoryMB?: number, cpus?: number): string {
+  return [memoryMB ? formatMemoryLabel(memoryMB) : '', cpus ? `${cpus} 核` : ''].filter(Boolean).join(' · ')
+}
+
+/** Presets within `max` (max appended when missing) and the largest preset ≤ `preferred` as default. */
+function clampPresets(presets: readonly number[], max: number, preferred: number): { options: number[]; initial: number } {
+  const options = presets.filter(v => v <= max)
+  if (!options.includes(max)) options.push(max)
+  options.sort((a, b) => a - b)
+  const target = Math.min(preferred, max)
+  const initial = [...options].reverse().find(v => v <= target) ?? options[0]!
+  return { options, initial }
+}
+
+function memoryOptionLabel(mb: number, max: number, recommended: number): string {
+  const tag = mb === max ? '策略上限' : mb === recommended ? '推荐，适合编译' : mb <= 2048 ? '仅轻量脚本' : '常规安装'
+  const rec = mb === max && mb === recommended ? '推荐 · ' : ''
+  return `${formatMemoryLabel(mb)} (${mb} MB) · ${rec}${tag}`
 }
 
 export const PKG_GROUPS = ['pkg-npm', 'pkg-python', 'pkg-rust', 'pkg-go', 'pkg-apt', 'pkg-docker']
@@ -416,6 +446,7 @@ function StartSessionModal({
   initialBaseImage,
   initialGithub,
   superagentCall,
+  policy,
   onClose,
   onCreated,
 }: {
@@ -424,6 +455,7 @@ function StartSessionModal({
   initialBaseImage: string
   initialGithub?: string
   superagentCall: (method: string, path: string, body?: unknown) => Promise<any>
+  policy: RulePolicy | undefined
   onClose: () => void
   onCreated: (session: TemplateBuildSession) => Promise<void>
 }) {
@@ -436,6 +468,22 @@ function StartSessionModal({
   const [selectedRepo, setSelectedRepo] = useState(defaultSelectedRepo)
   const [prompt, setPrompt] = useState(() => (defaultSelectedRepo ? buildRepoScanPrompt(defaultSelectedRepo) : ''))
   const [busy, setBusy] = useState(false)
+  const maxMemoryMB = Number.isFinite(policy?.limits?.memoryMB) && policy!.limits!.memoryMB! >= 256
+    ? Math.min(65_536, Math.floor(policy!.limits!.memoryMB!))
+    : 8192
+  const maxCpus = Number.isFinite(policy?.limits?.cpus) && policy!.limits!.cpus! >= 0.5
+    ? Math.min(64, policy!.limits!.cpus!)
+    : 4
+  const memoryPresets = useMemo(() => clampPresets(MEMORY_PRESETS, maxMemoryMB, 6144), [maxMemoryMB])
+  const cpuPresets = useMemo(() => clampPresets(CPU_PRESETS, maxCpus, 4), [maxCpus])
+  const [memoryMB, setMemoryMB] = useState(memoryPresets.initial)
+  const [cpus, setCpus] = useState(cpuPresets.initial)
+  useEffect(() => {
+    setMemoryMB(prev => (memoryPresets.options.includes(prev) ? prev : memoryPresets.initial))
+  }, [memoryPresets])
+  useEffect(() => {
+    setCpus(prev => (cpuPresets.options.includes(prev) ? prev : cpuPresets.initial))
+  }, [cpuPresets])
   const [err, setErr] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const lastAutoRepoRef = useRef<string>(defaultSelectedRepo)
@@ -476,6 +524,8 @@ function StartSessionModal({
     try {
       const res = await superagentCall('POST', 'template-sessions', {
         baseImage,
+        memoryMB,
+        cpus,
         ...(selectedRepo ? { github: selectedRepo } : {}),
         ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
       })
@@ -529,6 +579,32 @@ function StartSessionModal({
             ))}
           </Select>
         </label>
+
+        <div className="tb-form-grid">
+          <label className="tb-field">
+            <span>构建容器内存上限</span>
+            <Select value={String(memoryMB)} onChange={e => setMemoryMB(Number(e.target.value))} data-truebot-session-memory="">
+              {memoryPresets.options.map(mb => (
+                <option key={mb} value={mb}>{memoryOptionLabel(mb, maxMemoryMB, memoryPresets.initial)}</option>
+              ))}
+            </Select>
+          </label>
+          <label className="tb-field">
+            <span>CPU 核数</span>
+            <Select value={String(cpus)} onChange={e => setCpus(Number(e.target.value))} data-truebot-session-cpus="">
+              {cpuPresets.options.map(n => (
+                <option key={n} value={n}>
+                  {n} 核{n === maxCpus ? ' · 策略上限' : n === cpuPresets.initial ? ' · 推荐' : ''}
+                </option>
+              ))}
+            </Select>
+          </label>
+        </div>
+        <p className="tb-resource-hint" data-warn={memoryMB <= 2048 ? 'true' : 'false'}>
+          {memoryMB <= 2048
+            ? `⚠ ${formatMemoryLabel(memoryMB)} 无 Swap，Go / Rust / Node 编译较易触发 OOM（退出码 137）${maxMemoryMB >= 4096 ? '，建议 ≥ 4 GB' : ''}。`
+            : '构建容器无 Swap，Go / Rust / Node 编译建议 ≥ 4 GB；切换推荐底座时自动沿用。'}
+        </p>
 
         <div className="tb-field">
           <span>{selectedRepo ? '叠加额外工具链快捷项（可选，自动追加到补充要求）' : '常用环境快捷填充（可选）'}</span>
@@ -840,6 +916,8 @@ export function TemplatesTab({
           baseImage,
           ...(github ? { github } : {}),
           ...(prompt ? { prompt } : {}),
+          ...(session.memoryMB ? { memoryMB: session.memoryMB } : {}),
+          ...(session.cpus ? { cpus: session.cpus } : {}),
         })
         created = (res?.session ?? res) as TemplateBuildSession
       } catch (e) {
@@ -1084,6 +1162,9 @@ export function TemplatesTab({
                 环境构建工作台：<span className="tb-mono">{activeSession.box}</span>
               </h3>
               <Tag tone="quiet">底座 {activeSession.baseImage}</Tag>
+              {Boolean(activeSession.memoryMB || activeSession.cpus) && (
+                <Tag tone="quiet">{formatBuilderResources(activeSession.memoryMB, activeSession.cpus)}</Tag>
+              )}
               {activeSession.github && (
                 <Tag tone="info" data-truebot-studio-repo={activeSession.github}>
                   参考仓库：{activeSession.github}
@@ -1228,6 +1309,7 @@ export function TemplatesTab({
           initialBaseImage={startModalState.baseImage}
           initialGithub={startModalState.github}
           superagentCall={superagentCall}
+          policy={policy}
           onClose={() => setStartModalState(null)}
           onCreated={async created => {
             await Promise.all([loadSessions(), onReload()])
