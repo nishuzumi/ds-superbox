@@ -15,8 +15,8 @@ import type { SourceStatusView } from './views/sources.ts'
 import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } from './views/threads.ts'
 import type { TicketListView } from './views/tickets.ts'
 import type { CredentialSource } from '../infra/credentials.ts'
-import type { XDraft } from '../sources/x.ts'
-export type { XDraft } from '../sources/x.ts'
+import type { XAccountProfile, XDraft } from '../sources/x.ts'
+export type { XAccountProfile, XDraft } from '../sources/x.ts'
 import type { RuntimeConfigSyncResult, VmTemplateSummary, VmView } from './vm-host.ts'
 import type { GithubWebhookMode, RepoVmPolicy } from '../deployment.ts'
 export type { RepoVmPolicy, RepoVmMode } from '../deployment.ts'
@@ -97,6 +97,13 @@ export interface TelegramCredentialView {
 }
 
 export type GithubCredentialView = TelegramCredentialView
+
+export interface XCredentialView {
+  configured: boolean
+  authToken: TelegramCredentialView
+  ct0: TelegramCredentialView
+  account?: XAccountProfile
+}
 
 export interface GithubRepositoryOption {
   fullName: string
@@ -210,6 +217,10 @@ export interface Api {
   'GET search': { query: { q: string }; response: SearchView }
   'GET sources': { response: SourceStatusView[] }
   'GET settings': { response: SettingsView }
+  'GET credentials/x': { response: XCredentialView }
+  'PUT credentials/x': { body: { authToken: string; ct0: string } | { rawCookie: string }; response: XCredentialView }
+  'POST credentials/x/verify': { response: XCredentialView }
+  'DELETE credentials/x': { response: XCredentialView }
   'GET credentials/telegram': { response: TelegramCredentialView }
   'PUT credentials/telegram': { body: { token: string }; response: TelegramCredentialView }
   'DELETE credentials/telegram': { response: TelegramCredentialView }

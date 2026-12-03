@@ -2,17 +2,32 @@
 import { execFile } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import type { createRuntimeQueryIdStore as CreateQueryIdStore, runtimeQueryIds as RuntimeQueryIds } from '@steipete/bird/dist/lib/runtime-query-ids.js'
+import type { buildTweetCreateFeatures as BuildTweetFeatures } from '@steipete/bird/dist/lib/twitter-client-features.js'
+import { fetch as proxyFetch, ProxyAgent } from 'undici'
 import { z } from 'zod'
 
 const require = createRequire(import.meta.url)
 const Handle = z.string().regex(/^@?[A-Za-z0-9_]{1,15}$/)
 const Id = z.string().regex(/^\d+$/)
 const Identity = z.object({ handle: Handle, userId: Id })
+const Premium = z.object({ ext_is_blue_verified: z.boolean().optional(), is_blue_verified: z.boolean().optional() })
+const NoteTweet = z.object({ tweet_results: z.object({ result: z.object({ rest_id: Id }) }) })
+const Note = z.object({ errors: z.array(z.object({ code: z.number().optional() })).optional(),
+  data: z.object({ create_note_tweet: NoteTweet.nullish(), create_tweet: NoteTweet.nullish() }).nullish() })
+export const X_COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/
+export const xTextLength = (value: string): number => {
+  let length = 0
+  for (const char of value) length += /[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2
+  return length
+}
+export interface XIdentity { handle: string; userId: string; isBlueVerified: boolean; maxReplyLength: 280 | 4000 }
+interface XCookies { authToken: string; ct0: string }
 const Tweet = z.object({ id: Id, conversationId: Id.optional(), inReplyToStatusId: Id.optional(), text: z.string(),
   createdAt: z.string().refine(value => Number.isFinite(Date.parse(value))), authorId: Id.optional(), author: z.object({ username: Handle }) })
 export type XTweet = z.infer<typeof Tweet>
 export interface BirdRunner {
-  whoami(signal?: AbortSignal): Promise<z.infer<typeof Identity>>
+  whoami(signal?: AbortSignal): Promise<XIdentity>
   mentions(signal?: AbortSignal): Promise<XTweet[]>
   search(query: string, signal?: AbortSignal): Promise<XTweet[]>
   thread(id: string, signal?: AbortSignal): Promise<XTweet[]>
@@ -21,15 +36,21 @@ export interface BirdRunner {
 
 /** Carries only fixed messages derived from the subprocess failure class. */
 export class BirdError extends Error {
-  constructor(readonly rateLimited = false) { super(rateLimited ? 'X rate limit reached' : 'Bird request failed') }
+  constructor(readonly rateLimited = false, readonly missingCredentials = false) {
+    super(missingCredentials ? 'Set both X credential references before enabling the Source' : rateLimited ? 'X rate limit reached' : 'Bird request failed')
+  }
 }
 
 export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref: string; proxyUrl?: string },
   resolve: (ref: string) => Promise<string | undefined>): BirdRunner {
-  async function run(args: string[], signal?: AbortSignal): Promise<string> {
-    const values = await Promise.all([config.authTokenRef, config.ct0Ref].map(ref => resolve(ref))).catch(() => [])
-    const [auth, ct0] = values.map(value => value?.trim())
-    if (!auth || !ct0) throw new Error('Set both X credential references before enabling the Source')
+  async function cookies(): Promise<XCookies> {
+    const [auth, ct0] = await Promise.all([config.authTokenRef, config.ct0Ref].map(ref => resolve(ref))).catch(() => { throw new BirdError() })
+    if (!auth || !ct0) throw new BirdError(false, true)
+    if (!X_COOKIE_VALUE.test(auth) || !X_COOKIE_VALUE.test(ct0)) throw new BirdError()
+    return { authToken: auth, ct0 }
+  }
+  async function run(args: string[], signal?: AbortSignal, credentials?: XCookies): Promise<string> {
+    const { authToken: auth, ct0 } = credentials ?? await cookies()
     if (args.slice(1).some(arg => [auth, ct0].some(secret => arg.includes(secret)))) throw new Error('Bird argument contains an X credential')
     const cli = config.cli ?? process.execPath
     const entry = config.cli ? [] : [join(dirname(require.resolve('@steipete/bird')), 'cli.js')]
@@ -48,18 +69,74 @@ export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref:
     try { return z.array(Tweet).parse(JSON.parse(output)) }
     catch { throw new Error('Bird returned invalid tweet data') }
   }
+  async function web<T>(work: (request: (url: string, init?: RequestInit) => Promise<Response>, headers: Record<string, string>) => Promise<T>,
+    credentials: XCookies, signal: AbortSignal): Promise<T> {
+    let proxy: ProxyAgent | undefined
+    try {
+      if (config.proxyUrl) proxy = new ProxyAgent(config.proxyUrl)
+      const lib = join(dirname(require.resolve('@steipete/bird')), 'lib')
+      const { TwitterClientBase } = require(join(lib, 'twitter-client-base.js')) as {
+        TwitterClientBase: new (options: { cookies: typeof credentials }) => { getHeaders(): Record<string, string> }
+      }
+      const headers = new TwitterClientBase({ cookies: credentials }).getHeaders()
+      return await work(async (url, init) => {
+        const options = { ...init, redirect: 'error' as const, signal }
+        return proxy ? await proxyFetch(url, { ...options, dispatcher: proxy } as Parameters<typeof proxyFetch>[1]) as unknown as Response
+          : fetch(url, options)
+      }, headers)
+    } catch (error) { throw error instanceof BirdError ? error : new BirdError() }
+    finally { if (proxy) await proxy.destroy().catch(() => {}) }
+  }
   return {
     async whoami(signal) {
-      const output = await run(['whoami', '--plain'], signal)
+      const credentials = await cookies()
+      const output = await run(['whoami', '--plain'], signal, credentials)
+      let identity: z.infer<typeof Identity>
       try {
-        if (output.trimStart().startsWith('{')) return Identity.parse(JSON.parse(output))
-        return Identity.parse({ handle: /^user:\s*@([\w]+)\b/m.exec(output)?.[1], userId: /^user_id:\s*(\d+)\b/m.exec(output)?.[1] })
-      } catch { throw new Error('Bird returned invalid account data') }
+        identity = output.trimStart().startsWith('{') ? Identity.parse(JSON.parse(output))
+          : Identity.parse({ handle: /^user:\s*@([\w]+)\b/m.exec(output)?.[1], userId: /^user_id:\s*(\d+)\b/m.exec(output)?.[1] })
+      } catch { throw new BirdError() }
+      const timeout = AbortSignal.timeout(5_000)
+      const isBlueVerified = await web(async (request, headers) => {
+        const response = await request('https://x.com/i/api/account/verify_credentials.json?skip_status=true&include_entities=false', { headers })
+        if (!response.ok) return false
+        const account = Premium.parse(await response.json())
+        return (account.ext_is_blue_verified ?? account.is_blue_verified) === true
+      }, credentials, signal ? AbortSignal.any([signal, timeout]) : timeout).catch(() => false)
+      signal?.throwIfAborted()
+      return { ...identity, isBlueVerified, maxReplyLength: isBlueVerified ? 4000 : 280 }
     },
     mentions: signal => tweets(['mentions', '--json'], signal),
     search: (query, signal) => tweets(['search', '--json', '--', query], signal),
     thread: (id, signal) => tweets(['thread', '--json', Id.parse(id)], signal),
     async reply(id, text) {
+      if (!config.cli && xTextLength(text) > 280) {
+        const credentials = await cookies()
+        if (text.includes(credentials.authToken) || text.includes(credentials.ct0)) throw new BirdError()
+        return web(async (request, headers) => {
+          const lib = join(dirname(require.resolve('@steipete/bird')), 'lib')
+          const { createRuntimeQueryIdStore, runtimeQueryIds } = require(join(lib, 'runtime-query-ids.js')) as {
+            createRuntimeQueryIdStore: typeof CreateQueryIdStore; runtimeQueryIds: typeof RuntimeQueryIds
+          }
+          const { buildTweetCreateFeatures } = require(join(lib, 'twitter-client-features.js')) as { buildTweetCreateFeatures: typeof BuildTweetFeatures }
+          const operation = 'CreateNoteTweet'
+          const cachePath = join(dirname(process.env.BIRD_QUERY_IDS_CACHE?.trim() || runtimeQueryIds.cachePath), 'superagent-note-query-id.json')
+          const ids = createRuntimeQueryIdStore({ cachePath, fetchImpl: (url, init) => request(typeof url === 'string' ? url : url instanceof URL ? url.href : url.url, init) })
+          const cached = await ids.getSnapshotInfo()
+          const snapshot = cached?.isFresh && cached.snapshot.ids[operation] ? cached : await ids.refresh([operation], { force: true })
+          const queryId = snapshot?.snapshot.ids[operation]
+          if (!queryId || !/^[A-Za-z0-9_-]+$/.test(queryId)) throw new BirdError()
+          const variables = { tweet_text: text, reply: { in_reply_to_tweet_id: Id.parse(id), exclude_reply_user_ids: [] },
+            dark_request: false, media: { media_entities: [], possibly_sensitive: false }, semantic_annotation_ids: [] }
+          const response = await request(`https://x.com/i/api/graphql/${queryId}/${operation}`, { method: 'POST', headers,
+            body: JSON.stringify({ variables, features: buildTweetCreateFeatures(), queryId }) })
+          if (!response.ok) throw new BirdError(response.status === 429)
+          const result = Note.parse(await response.json())
+          const tweetId = (result.data?.create_note_tweet ?? result.data?.create_tweet)?.tweet_results.result.rest_id
+          if (!tweetId || result.errors?.length) throw new BirdError(result.errors?.some(error => error.code === 88))
+          return `https://x.com/i/status/${tweetId}`
+        }, credentials, AbortSignal.timeout(30_000))
+      }
       const output = await run(['reply', '--plain', '--', Id.parse(id), text])
       return /https:\/\/(?:x|twitter)\.com\/(?:i|[A-Za-z0-9_]{1,15})\/status\/\d+/.exec(output)?.[0]
     },

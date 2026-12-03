@@ -29,6 +29,7 @@ export interface CredentialStatus {
 }
 
 export interface CredentialStore {
+  readonly native?: boolean
   resolve(ref: string): Promise<string | undefined>
   describe(ref: string): Promise<CredentialStatus>
   set(ref: string, value: string): Promise<void>
@@ -125,6 +126,7 @@ export function createCredentialStore(ctx?: unknown, stateDir?: string): Credent
     : undefined
 
   return {
+    get native() { return service() !== undefined },
     async resolve(rawRef: string): Promise<string | undefined> {
       const ref = assertValidRef(rawRef)
       const svc = service()

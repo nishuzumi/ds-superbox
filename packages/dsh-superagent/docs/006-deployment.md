@@ -241,9 +241,11 @@ The managed hook also subscribes to Releases. Select Releases in a manual hook f
 
 ### X source and reply drafts
 
-Enable the X source in the management panel. Store its cookies in DSH credentials under `X_AUTH_TOKEN` and `X_CT0`, or select different names with `authTokenRef` and `ct0Ref`. The plugin uses the installed package's Bird CLI by default. `cli` can select an alternate executable and `proxyUrl` supplies the Bird process's HTTP and HTTPS proxy.
+Enable the X source in the management panel. Its owner-only credential routes are `GET`, `PUT`, and `DELETE /orchestrator/api/credentials/x` and `POST /orchestrator/api/credentials/x/verify`. `PUT` accepts `{"authToken":"…","ct0":"…"}` or `{"rawCookie":"…"}`, verifies the account, and saves the two cookies in DSH credentials. The default references are `X_AUTH_TOKEN` and `X_CT0`, with overrides available as `authTokenRef` and `ct0Ref`. Responses expose each reference's status and the verified account profile. The plugin uses the installed Bird CLI by default. `cli` selects an alternate executable and `proxyUrl` applies to Bird and X web API requests.
 
 `replyMode` defaults to `draft`. Owners can list drafts using `GET /orchestrator/api/x/drafts`, optionally filtered by `threadKey`, `ticketId` and `status`. Send with `POST /orchestrator/api/x/drafts/:id/send` and an optional `{"text":"..."}` body, or discard with `POST /orchestrator/api/x/drafts/:id/discard`. Both actions return the draft with its current status. `GET /orchestrator/api/state` exposes `pendingXDraftCount`.
+
+The reply limit is 280 weighted characters, or 4,000 when the account check confirms X Premium. `GET /orchestrator/api/state` includes `xMaxReplyLength` after a successful account check. Generated replies are trimmed to the detected limit. Sending a draft over the current limit returns `400`. The default Bird integration uses X's `CreateNoteTweet` operation for replies over 280 weighted characters. A custom `cli` receives replies of either length.
 
 `replyMode: auto` allows the outbox to send directly to a recorded tweet. Sending limits apply in both modes, with a 30-second minimum interval and `maxRepliesPerHour` defaulting to `10`.
 

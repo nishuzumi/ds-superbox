@@ -35,7 +35,8 @@ import type { Commands } from '../infra/commands.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
-import { XDraftError, XDraftStatus, xDraftServices } from '../sources/x.ts'
+import { BirdError, birdRunner } from '../sources/x-bird.ts'
+import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices, xProfile, type XAccountProfile, type XConfig } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
@@ -173,10 +174,13 @@ function setupView(runtime: HttpHost) {
 /** Build the `/orchestrator/api/state` response consumed by the management panel and `scripts/dsh-superagent status` (`docs/006-deployment.md`). */
 export function stateView(runtime: HttpHost) {
   const settings = runtime.store.settings()
+  const config = XConfigSchema.safeParse(settings.sources.x?.config ?? {})
+  const profile = config.success ? xAccount(runtime.store.get(xAccountKey), config.data) : undefined
   return { setup: setupView(runtime), load: { ...executorLoad(runtime.store, runtime.executor.activeCount()),
     maxWorkers: settings.executor.maxWorkers, vms: runtime.executor.environmentLoad() },
     masterId: runtime.masterId, paused: settings.paused, health: runtime.health,
-    pendingXDraftCount: xDraftServices.get(runtime.sources)?.list({ status: 'pending' }).length ?? 0 }
+    pendingXDraftCount: xDraftServices.get(runtime.sources)?.list({ status: 'pending' }).length ?? 0,
+    ...(profile ? { xMaxReplyLength: profile.maxReplyLength } : {}) }
 }
 const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links(),
   ...(runtime.configured?.() ? { repositories: runtime.deployment.repositories } : {}) })
@@ -482,6 +486,93 @@ const templateSessionsOf = (runtime: HttpHost): TemplateSessions => {
   if (!runtime.templateSessions) throw new RouteError(404, 'No template sessions service here')
   return runtime.templateSessions
 }
+function xConfig(settings: SettingsValue): XConfig {
+  return XConfigSchema.parse(settings.sources.x?.config ?? {})
+}
+
+function xCredentialRoutes(runtime: HttpHost) {
+  const { credentials, store } = runtime
+  let busy = false
+  const config = () => xConfig(store.settings())
+  async function describe(refs = config()) {
+    const read = async (ref: string) => {
+      const { configured, source, writable } = await credentials.describe(ref)
+      return { ref, configured, ...(source ? { source } : {}), writable: writable && credentials.native === true }
+    }
+    const [authToken, ct0] = await Promise.all([read(refs.authTokenRef), read(refs.ct0Ref)])
+    const configured = authToken.configured && ct0.configured
+    const account = configured && !busy ? xAccount(store.get(xAccountKey), refs) : undefined
+    return { configured, authToken, ct0, ...(account ? { account } : {}) }
+  }
+  async function safe<T>(work: () => Promise<T>): Promise<T> {
+    try { return await work() }
+    catch (error) {
+      if (error instanceof RouteError || error instanceof XDraftError) throw error
+      throw new RouteError(502, 'X credentials are unavailable')
+    }
+  }
+  async function verify(refs: XConfig, resolve: CredentialStore['resolve']): Promise<XAccountProfile> {
+    try { return xProfile(await birdRunner(refs, resolve).whoami()) }
+    catch (error) {
+      if (error instanceof BirdError && error.missingCredentials) throw new RouteError(400, 'Configure both X cookies first')
+      throw new RouteError(502, 'X account verification failed. Check the cookies and X connection.')
+    }
+  }
+  function assertCurrent(refs: XConfig) {
+    const current = config()
+    if (current.authTokenRef !== refs.authTokenRef || current.ct0Ref !== refs.ct0Ref) {
+      throw new RouteError(409, 'X credential references changed. Try again.')
+    }
+  }
+  const update = (method: 'verify' | 'delete' | { authToken: string; ct0: string }) => safe(async () => {
+    if (busy) throw new RouteError(409, 'An X credential operation is already in progress')
+    busy = true
+    try {
+      const current = config()
+      const refs = { authTokenRef: current.authTokenRef, ct0Ref: current.ct0Ref }
+      const view = await describe(current)
+      if (method === 'verify') {
+        if (!view.configured) throw new RouteError(400, 'Configure both X cookies first')
+        const account = await verify(current, ref => credentials.resolve(ref))
+        assertCurrent(current)
+        store.set(xAccountKey, { refs, account })
+      } else {
+        const slots = [view.authToken, view.ct0].filter(slot => slot.writable)
+        let account: XAccountProfile | undefined
+        if (method !== 'delete') {
+          if (refs.authTokenRef === refs.ct0Ref) throw new RouteError(400, 'Use distinct references for auth_token and ct0')
+          if (slots.length !== 2) throw new RouteError(409, 'Both X credential references must be writable in DSH')
+          account = await verify(current, async ref => ref === refs.authTokenRef ? method.authToken : method.ct0)
+        }
+        assertCurrent(current)
+        const original = await Promise.all(slots.map(slot => slot.source === 'file' ? credentials.resolve(slot.ref) : undefined))
+        let changed = 0
+        try {
+          for (const slot of slots) {
+            changed++
+            if (method !== 'delete') await credentials.set(slot.ref, slot.ref === refs.authTokenRef ? method.authToken : method.ct0)
+            else await credentials.unset(slot.ref)
+          }
+          assertCurrent(current)
+          if (account) store.set(xAccountKey, { refs, account })
+          else store.delete(xAccountKey)
+        } catch (error) {
+          let rollbackFailed = false
+          for (let index = changed - 1; index >= 0; index--) {
+            const { ref } = slots[index]!
+            const value = original[index]
+            try { if (value === undefined) await credentials.unset(ref); else await credentials.set(ref, value) }
+            catch { rollbackFailed = true }
+          }
+          if (rollbackFailed) throw new RouteError(502, 'X credential update could not be fully restored')
+          throw error
+        } finally { credentials.wake() }
+      }
+    } finally { busy = false }
+    return describe()
+  })
+  return { get: () => safe(() => describe()), update }
+}
 function telegramTokenRef(runtime: HttpHost): string {
   const raw = (runtime.store.settings().sources.telegram?.config as Record<string, unknown> | undefined)?.tokenRef
   if (typeof raw === 'string' && CREDENTIAL_REF_PATTERN.test(raw.trim())) return raw.trim()
@@ -757,6 +848,7 @@ async function assertPreviewWritable(host: VmHost, id: string) {
 
 function routes(ctx: Context, runtime: HttpHost): Routes {
   const { store } = runtime
+  const xCredentials = xCredentialRoutes(runtime)
   const xDrafts = () => {
     const service = xDraftServices.get(runtime.sources)
     if (!service) throw new RouteError(404, 'The X Source is not installed')
@@ -816,6 +908,14 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
     'GET search': ({ query }) => search(views(runtime), query.q ?? '', runtime.sourceLinks),
     'GET sources': () => sourcesStatus(views(runtime), runtime.health, setupState(runtime)),
     'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),
+    'GET credentials/x': xCredentials.get,
+    'PUT credentials/x': async ({ body }) => {
+      const input = XCredentialsInput.safeParse(await body(131072))
+      if (!input.success) throw new RouteError(400, 'Provide authToken and ct0, or rawCookie')
+      return xCredentials.update('rawCookie' in input.data ? extractXCookies(input.data.rawCookie) : input.data)
+    },
+    'POST credentials/x/verify': () => xCredentials.update('verify'),
+    'DELETE credentials/x': () => xCredentials.update('delete'),
     'GET credentials/telegram': () => describeTelegramCredential(runtime),
     'PUT credentials/telegram': async ({ body }) => {
       const raw = await body(8192)
@@ -1381,10 +1481,11 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
       const webhookAdmin = /^\/orchestrator\/api\/github\/webhook(?:\/|$)/.test(url.pathname)
       const tunnelAdmin = /^\/orchestrator\/api\/tunnels(?:\/|$)/.test(url.pathname)
       const xDraftAdmin = /^\/orchestrator\/api\/x\/drafts(?:\/|$)/.test(url.pathname)
+      const xCredentialAdmin = /^\/orchestrator\/api\/credentials\/x(?:\/|$)/.test(url.pathname)
       const memoryAdmin = (req.method === 'POST' || req.method === 'DELETE')
         && /^\/orchestrator\/api\/agents\/[^/]+\/memory\/(reflect|observations(?:\/|$))/.test(url.pathname)
       const teamAdmin = req.method === 'PUT' && /^\/orchestrator\/api\/agents\/[^/]*\/team$/.test(url.pathname)
-      const refused = service || speculativeWrite || vmAdminWrite || webhookAdmin || tunnelAdmin || xDraftAdmin || memoryAdmin || teamAdmin ? ownerRejection(service, req) : undefined
+      const refused = service || speculativeWrite || vmAdminWrite || webhookAdmin || tunnelAdmin || xDraftAdmin || xCredentialAdmin || memoryAdmin || teamAdmin ? ownerRejection(service, req) : undefined
       if (refused !== undefined) { json(res, refused, { error: refused === 403 ? 'Owner access required' : 'Authentication required' }); return }
       try {
         await runtime.ready

@@ -9,7 +9,7 @@ import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import { birdRunner, type BirdRunner, type XTweet } from '../src/sources/x-bird.ts'
-import { pollX, truncateXReply, XConfigSchema, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
+import { extractXCookies, pollX, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
 
 function fixture(raw: unknown = {}) {
   const values = new Map<string, unknown>()
@@ -25,7 +25,7 @@ function fixture(raw: unknown = {}) {
       keys: <V>(family: Family<V, never>) => [...values.keys()].filter(key => key.startsWith(family.prefix)) as Key<V>[] },
   } as unknown as SourceContext
   const runner = {
-    whoami: vi.fn<BirdRunner['whoami']>().mockResolvedValue({ handle: '@MyBot', userId: '11' }),
+    whoami: vi.fn<BirdRunner['whoami']>().mockResolvedValue({ handle: '@MyBot', userId: '11', isBlueVerified: false, maxReplyLength: 280 }),
     mentions: vi.fn<BirdRunner['mentions']>().mockResolvedValue([]), search: vi.fn<BirdRunner['search']>().mockResolvedValue([]),
     thread: vi.fn<BirdRunner['thread']>().mockResolvedValue([]), reply: vi.fn<BirdRunner['reply']>().mockResolvedValue('https://x.com/i/status/99'),
   }
@@ -55,13 +55,76 @@ else { console.error('HTTP 429', auth, ct0); process.exit(1) }
     const resolve = vi.fn(async (ref: string) => ref === 'X_AUTH_TOKEN' ? auth : ct0)
     const runner = birdRunner(XConfigSchema.parse({ cli, proxyUrl: 'http://127.0.0.1:8080' }), resolve)
     expect(XConfigSchema.parse({ cli: '', proxyUrl: '   ' })).toMatchObject({ cli: undefined, proxyUrl: undefined })
-    expect(await runner.whoami()).toEqual({ handle: 'robot', userId: '11' })
     expect((await runner.mentions())[0]?.text).toBe('[redacted] [redacted]')
     await expect(runner.search('#test')).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
     await expect(runner.reply('1', auth)).rejects.toThrow('Bird argument contains an X credential')
-    expect(resolve.mock.calls).toEqual(Array.from({ length: 4 }, () => [['X_AUTH_TOKEN'], ['X_CT0']]).flat())
+    expect(resolve.mock.calls).toEqual(Array.from({ length: 3 }, () => [['X_AUTH_TOKEN'], ['X_CT0']]).flat())
     expect(() => XConfigSchema.parse({ authToken: auth, ct0 })).toThrow()
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it.each([
+  'auth_token=first; ct0=second',
+  'Cookie: other=discard; ct0="second"; auth_token=\'first\'; other2=discard',
+  `curl 'https://x.com' -H 'Cookie: auth_token=first; ct0=second'`,
+  `curl 'https://x.com' \\${'\n'}    -b 'ct0=second; unrelated=ignored; auth_token=first'`,
+])('extracts exactly the two X cookies from %s', raw => {
+  expect(extractXCookies(raw)).toEqual({ authToken: 'first', ct0: 'second' })
+})
+
+it.each([
+  ['other_auth_token=abc; ct0=second', 'Missing auth_token cookie'],
+  ['auth_token=first; other_ct0=abc', 'Missing ct0 cookie'],
+  [`curl 'https://x.com' -H 'X-Unrelated: data; auth_token=first; ct0=second'`, 'Missing auth_token cookie'],
+  ['auth_token=first; ct0=', 'Invalid ct0 cookie'],
+  ['auth_token=first; ct0=some\nvalue', 'Invalid ct0 cookie'],
+  ['auth_token=first; auth_token=third; ct0=second', 'Invalid auth_token cookie'],
+])('rejects missing, malformed and ambiguous X cookies', (raw, error) => {
+  expect(() => extractXCookies(raw)).toThrow(error)
+})
+
+it('selects the default CLI for short replies and the discovered CreateNoteTweet operation for long replies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bird-note-'))
+  const cli = join(dir, 'fake-node')
+  const executable = process.execPath
+  const cookie = { authToken: 'test-session-value', ct0: 'test-csrf-value' }
+  let rateLimited = false
+  const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.startsWith('https://abs.twimg.com/')) return new Response('e.exports={queryId:"mock_note_id",operationName:"CreateNoteTweet"}')
+    if (url.startsWith('https://x.com/i/api/graphql/')) {
+      expect(url).toBe('https://x.com/i/api/graphql/mock_note_id/CreateNoteTweet')
+      expect(init.headers).toMatchObject({ cookie: `auth_token=${cookie.authToken}; ct0=${cookie.ct0}`, 'x-csrf-token': cookie.ct0,
+        authorization: expect.stringMatching(/^Bearer /) })
+      expect(init.redirect).toBe('error')
+      expect(JSON.parse(String(init.body))).toMatchObject({ queryId: 'mock_note_id', variables: {
+        tweet_text: '界'.repeat(141), reply: { in_reply_to_tweet_id: '123' } } })
+      return rateLimited ? new Response(cookie.authToken, { status: 429 })
+        : Response.json({ data: { create_note_tweet: { tweet_results: { result: { rest_id: '456' } } } } })
+    }
+    expect(init.headers).not.toHaveProperty('cookie')
+    return new Response('https://abs.twimg.com/responsive-web/client-web/main.js')
+  })
+  try {
+    writeFileSync(cli, `#!${executable}
+const [entry, command, plain, dash, id, text] = process.argv.slice(2)
+if (!entry.endsWith('/cli.js') || command !== 'reply' || plain !== '--plain' || dash !== '--' || id !== '123' || text.length !== 140) process.exit(1)
+console.log('https://x.com/i/status/789')
+`, { mode: 0o700 })
+    vi.stubEnv('BIRD_QUERY_IDS_CACHE', join(dir, 'ids.json'))
+    vi.stubGlobal('fetch', fetchMock)
+    process.execPath = cli
+    const runner = birdRunner(XConfigSchema.parse({}), async ref => ref === 'X_AUTH_TOKEN' ? cookie.authToken : cookie.ct0)
+    expect(await runner.reply('123', '界'.repeat(140))).toBe('https://x.com/i/status/789')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await runner.reply('123', '界'.repeat(141))).toBe('https://x.com/i/status/456')
+    rateLimited = true
+    await expect(runner.reply('123', '界'.repeat(141))).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
+  } finally {
+    process.execPath = executable
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 it('checks identity every poll, filters self and blocked accounts, clusters conversations, and restores dedupe from KV', async () => {
@@ -69,6 +132,7 @@ it('checks identity every poll, filters self and blocked accounts, clusters conv
   runner.mentions.mockResolvedValue([tweet('3', 'MyBot'), tweet('4', 'oldName', '11'), tweet('5', 'spam'), tweet('10')])
   runner.search.mockResolvedValue([tweet('10'), tweet('20', 'Bob')])
   await pollX(ctx, config, runner)
+  const initialProfile = ctx.state.get(xAccountKey)
   expect(receive.mock.calls.map(([trigger]) => trigger)).toMatchObject([
     { id: 'x:10', threads: [{ source: 'x', id: '1' }], addressed: 'mention', meta: { defaultRepository: 'acme/router' },
       channel: { address: { conversationId: '1', replyToTweetId: '10', authorHandle: 'alice' } }, url: 'https://x.com/alice/status/10' },
@@ -80,6 +144,10 @@ it('checks identity every poll, filters self and blocked accounts, clusters conv
   await pollX(ctx, config, runner)
   expect(receive).toHaveBeenCalledTimes(2)
   expect(runner.whoami).toHaveBeenCalledTimes(2)
+  expect(ctx.state.get(xAccountKey)).toBe(initialProfile)
+  runner.whoami.mockResolvedValue({ handle: '@MyBot', userId: '11', isBlueVerified: true, maxReplyLength: 4000 })
+  await pollX(ctx, config, runner)
+  expect(ctx.state.get(xAccountKey)?.account.maxReplyLength).toBe(4000)
 })
 
 it('auto replies only to recorded targets, truncates with the link intact, honors both budgets, and dedupes across service restarts', async () => {
@@ -103,6 +171,10 @@ it('auto replies only to recorded targets, truncates with the link intact, honor
     const withPunct = truncateXReply(`${'A'.repeat(300)} https://x.com/alice/status/10.`)
     expect(xTextLength(withPunct)).toBeLessThanOrEqual(280)
     expect(withPunct).toMatch(/…\nhttps:\/\/x\.com\/alice\/status\/10$/)
+    const longWithLink = truncateXReply(`${'界'.repeat(2200)} https://x.com/alice/status/10.`, 4000)
+    expect(xTextLength(longWithLink)).toBeGreaterThanOrEqual(3999)
+    expect(xTextLength(longWithLink)).toBeLessThanOrEqual(4000)
+    expect(longWithLink).toMatch(/…\nhttps:\/\/x\.com\/alice\/status\/10$/)
     expect(await xReplies(ctx, () => true, () => runner).outbound(message)).toBe('sent')
     expect(runner.reply).toHaveBeenCalledTimes(1)
     await expect(replies.outbound({ ...message, id: 'msg-2' })).rejects.toMatchObject({ status: 429 })
@@ -148,10 +220,17 @@ it('creates pending drafts, filters them, sends edited text once, and discards w
     const send = 'api/x/drafts/draft%3A1/send'
     expect(await request('POST', send, { text: 'Hello', replyToTweetId: '99' })).toMatchObject({ status: 400 })
     const edited = `${'A'.repeat(300)} https://x.com/alice/status/10`
+    expect(await request('POST', send, { text: edited })).toMatchObject({ status: 400 })
+    expect(runner.reply).not.toHaveBeenCalled()
+    runner.whoami.mockResolvedValue({ handle: '@MyBot', userId: '11', isBlueVerified: true, maxReplyLength: 4000 })
+    await pollX(ctx, config, runner)
+    await replies.outbound({ ...outbound, id: 'premium', text: 'A'.repeat(4500) })
+    expect(replies.list().find(item => item.id === 'premium')?.text).toBe(`${'A'.repeat(3998)}…`)
+    replies.discard('premium')
     const sent = await request('POST', send, { text: edited })
-    expect(sent).toMatchObject({ status: 200, body: { status: 'sent', sentUrl: 'https://x.com/i/status/99', sentAt: expect.any(String) } })
+    expect(sent).toMatchObject({ status: 200, body: { status: 'sent', text: edited, sentUrl: 'https://x.com/i/status/99', sentAt: expect.any(String) } })
     expect(await request('POST', send, { text: 'Retry' })).toEqual(sent)
-    expect(runner.reply).toHaveBeenCalledExactlyOnceWith('10', expect.stringMatching(/^A+…\nhttps:\/\/x.com\/alice\/status\/10$/))
+    expect(runner.reply).toHaveBeenCalledExactlyOnceWith('10', edited)
     expect(await request('POST', 'api/x/drafts/draft%3A2/discard')).toMatchObject({ status: 200, body: { status: 'discarded' } })
     expect(await request('POST', 'api/x/drafts/draft%3A2/send')).toMatchObject({ status: 409 })
     expect(await request('GET', 'api/x/drafts?status=pending')).toEqual({ status: 200, body: [] })

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
 import { family, record } from '../kv.ts'
-import { birdRunner, type BirdRunner, type XTweet } from './x-bird.ts'
+import { BirdError, birdRunner, X_COOKIE_VALUE, xTextLength, type BirdRunner, type XIdentity, type XTweet } from './x-bird.ts'
 import type { SourceContext } from './host.ts'
 import type { SourceRegistry } from './registry.ts'
 
@@ -27,6 +27,39 @@ export const XConfigSchema = z.strictObject({
   maxRepliesPerHour: z.number().int().min(1).max(120).default(10),
 })
 export type XConfig = z.infer<typeof XConfigSchema>
+export interface XAccountProfile extends XIdentity { checkedAt: string }
+type XCredentialRefs = Pick<XConfig, 'authTokenRef' | 'ct0Ref'>
+export const xAccountKey = record<{ refs: XCredentialRefs; account: XAccountProfile }>('x-account-profile')
+export function xAccount(cached: { refs: XCredentialRefs; account: XAccountProfile } | undefined, refs: XCredentialRefs) {
+  return cached?.refs.authTokenRef === refs.authTokenRef && cached.refs.ct0Ref === refs.ct0Ref ? cached.account : undefined
+}
+export const xProfile = (identity: XIdentity): XAccountProfile => ({ ...identity, checkedAt: new Date().toISOString() })
+
+export const XCredentialsInput = z.union([
+  z.strictObject({ authToken: z.string().max(4096).regex(X_COOKIE_VALUE), ct0: z.string().max(4096).regex(X_COOKIE_VALUE) }),
+  z.strictObject({ rawCookie: z.string().min(1).max(65536) }),
+])
+export function extractXCookies(raw: string): { authToken: string; ct0: string } {
+  const values = new Map<string, string>()
+  const header = /(?:^|\s)(?:-b|--cookie|-H|--header)(?:[=\t ]+)(?:\$)?(['"])([\s\S]*?)\1/g
+  const input = /^\s*curl\s/.test(raw) ? Array.from(raw.matchAll(header), match =>
+    /^-(?:H|-header)[=\s]/.test(match[0].trimStart()) && !/^Cookie:/i.test(match[2] ?? '') ? '' : match[2]).join(';') : raw
+  const pairs = /(?:^|;)\s*(?:Cookie:[\t ]*)?(auth_token|ct0)=([^;]*)/gi
+  for (const match of input.matchAll(pairs)) {
+    const name = match[1]!
+    if (name !== 'auth_token' && name !== 'ct0') continue
+    const value = match[2]!.replace(/^[\t ]+|[\t ]+$/g, '').replace(/^(['"])(.*)\1$/, '$2')
+    if (!X_COOKIE_VALUE.test(value) || value.length > 4096 || (values.has(name) && values.get(name) !== value)) {
+      throw new XDraftError(400, `Invalid ${name} cookie`)
+    }
+    values.set(name, value)
+  }
+  const authToken = values.get('auth_token')
+  const ct0 = values.get('ct0')
+  if (!authToken) throw new XDraftError(400, 'Missing auth_token cookie')
+  if (!ct0) throw new XDraftError(400, 'Missing ct0 cookie')
+  return { authToken, ct0 }
+}
 export const XAllowedId = handle
 export const XDraftStatus = z.enum(['pending', 'sent', 'discarded'])
 export interface XDraft {
@@ -50,6 +83,12 @@ export const runnerFor = (ctx: SourceContext, config: XConfig): BirdRunner => bi
 
 export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRunner, signal?: AbortSignal): Promise<void> {
   const account = await runner.whoami(signal)
+  signal?.throwIfAborted()
+  const previous = xAccount(ctx.state.get(xAccountKey), config)
+  if (previous?.handle !== account.handle || previous.userId !== account.userId || previous.isBlueVerified !== account.isBlueVerified
+    || Date.now() - Date.parse(previous.checkedAt) >= 3600_000) {
+    ctx.state.set(xAccountKey, { refs: { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }, account: xProfile(account) })
+  }
   const seen = new Set(ctx.state.get(seenKey) ?? [])
   const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
   const mentions = config.mentions ? await runner.mentions(signal) : []
@@ -86,15 +125,14 @@ export class XDraftError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
-const X_URL_RE = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?]/g
-export const xTextLength = (value: string): number => Array.from(value)
-  .reduce((sum, char) => sum + (/[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2), 0)
+const X_URL_RE = /https?:\/\/[^\s<>()[\]"'`]*[^\s<>()[\]"'`.,;:!?]/g
+export { xTextLength }
 
-export function truncateXReply(input: string): string {
+export function truncateXReply(input: string, maxLength = 280): string {
   const text = input.trim()
-  if (xTextLength(text) <= 280) return text
+  if (xTextLength(text) <= maxLength) return text
   const urls = text.match(X_URL_RE) ?? []
-  const maxBody = 280 - xTextLength('…')
+  const maxBody = maxLength - xTextLength('…')
   let suffix = ''
   for (const url of urls) {
     if (xTextLength(suffix) + xTextLength(url) + 1 <= maxBody) suffix += `\n${url}`
@@ -140,6 +178,9 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
       const url = await makeRunner(config).reply(tweetId, text)
       state.set(sentKey, [...sent, id].slice(-2048))
       return url
+    } catch (error) {
+      if (error instanceof BirdError && error.rateLimited) throw new XDraftError(429, error.message)
+      throw error
     } finally { sendingId = undefined }
   }
   return {
@@ -156,7 +197,7 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
       if (!address) return 'gone'
       const config = ctx.config<XConfig>(X_SOURCE)
       if (!config) throw new XDraftError(409, 'The X Source is disabled')
-      const text = truncateXReply(message.text)
+      const text = truncateXReply(message.text, xAccount(state.get(xAccountKey), config)?.maxReplyLength)
       if (config.replyMode === 'draft') {
         state.set(draftKey(message.id), { id: message.id, threadKey: `x:${address.conversationId}`, ...address,
           ...message.ticketId ? { ticketId: message.ticketId } : {}, text, createdAt: new Date().toISOString(), status: 'pending' })
@@ -170,7 +211,9 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
       const config = ctx.config<XConfig>(X_SOURCE)
       if (!config || !target({ source: X_SOURCE, thread: draft.threadKey, address: { conversationId: draft.conversationId,
         replyToTweetId: draft.replyToTweetId, authorHandle: draft.authorHandle } })) throw new XDraftError(409, 'X reply target is unavailable')
-      const text = truncateXReply(edit ?? draft.text)
+      const maxLength = xAccount(state.get(xAccountKey), config)?.maxReplyLength ?? 280
+      const text = (edit ?? draft.text).trim()
+      if (xTextLength(text) > maxLength) throw new XDraftError(400, `X reply exceeds the ${maxLength}-character limit`)
       try {
         const url = await deliver(id, draft.replyToTweetId, text, config)
         const { error: _error, ...prior } = draft

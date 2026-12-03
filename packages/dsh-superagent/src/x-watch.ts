@@ -128,20 +128,30 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
         readyOnce = false
         seconds = 5
       } else {
+        const poll = new AbortController()
+        activeAbort = poll
         try {
-          await pollX(ctx, config, runnerFor(ctx, config), signal)
+          await pollX(ctx, config, runnerFor(ctx, config), AbortSignal.any([signal, poll.signal]))
           failures = rateFailures = 0
           readyOnce = true
           ctx.report(X_SOURCE, { state: 'ready', detail: 'X polling active' })
         } catch (error) {
           if (signal.aborted) return
+          if (poll.signal.aborted) continue
+          if (error instanceof BirdError && error.missingCredentials) {
+            failures = rateFailures = 0
+            readyOnce = false
+            ctx.report(X_SOURCE, { state: 'paused', detail: error.message })
+            await waitPause(seconds * 1000)
+            continue
+          }
           failures++
           if (error instanceof BirdError && error.rateLimited) seconds = Math.min(3600, seconds * 2 ** Math.min(++rateFailures, 7))
           else rateFailures = 0
           if (!readyOnce || failures >= config.failuresBeforeError) {
             ctx.report(X_SOURCE, health('error', 'pollFailures', { count: String(failures), error: String(error) }))
           }
-        }
+        } finally { if (activeAbort === poll) activeAbort = undefined }
       }
       await waitPause(seconds * 1000)
     }

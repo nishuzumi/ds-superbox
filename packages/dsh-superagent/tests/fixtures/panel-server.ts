@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { z } from 'zod'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { AgentIdentityView, AgentMemoryView, Api, ApiResponse, GithubRepositoryOption, GithubWebhookStatusView, RouteParams, TaskOverviewPage, TaskOverviewSummary, TunnelsView, XDraft } from '../../src/app/api.ts'
+import type { XAccountProfile, XCredentialView } from '../../src/app/api.ts'
 import { SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInPart, builtInParts, composePrompt, composeSkill, defaultPrompts,
   environmentSection, policySection, promptParts } from '../../src/app/prompts.ts'
 import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, SourceStatusRow, SourceView, StateView, ThreadPageView,
@@ -23,6 +24,7 @@ import type { Health } from '../../src/sources/host.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'
 import type { LocalThreadPage, LocalThreadSummary } from '../../src/sources/local-store.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../../src/sources/telegram-http.ts'
+import { extractXCookies, XConfigSchema, XCredentialsInput, xTextLength } from '../../src/sources/x.ts'
 import { testDeployment } from './deployment.ts'
 
 export const MEMBER = 'ou_alice'
@@ -132,6 +134,7 @@ export interface PanelServer {
   dropped: DroppedReply[]
   failing: Extract<Problem, { kind: 'outgoing' }>['outgoing'][]
   xDrafts: XDraft[]
+  xAccount?: XAccountProfile
   /** Refusal the next `POST x/drafts/:id/send` answers with, then cleared. */
   xSendRefusal?: { status: 409 | 429; error: string }
 }
@@ -195,6 +198,7 @@ const stateView = (): StateView => ({
   // The panel does not read health; the service script does.
   health: {},
   pendingXDraftCount: server.xDrafts.filter(draft => draft.status === 'pending').length,
+  ...(server.xAccount ? { xMaxReplyLength: server.xAccount.maxReplyLength } : {}),
 })
 const settingsView = (): ApiResponse<'GET settings'> => {
   const environments = server.settings.executor.environments ?? []
@@ -446,6 +450,14 @@ function stopWebhookFixture() {
   return { stopped: true, revision: revision + 1 }
 }
 
+function describeFakeXCredential(): XCredentialView {
+  const { authTokenRef, ct0Ref } = XConfigSchema.parse(server.settings.sources.x?.config ?? {})
+  const { xAccount } = server
+  const status = { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
+  return { configured: status.configured, authToken: { ref: authTokenRef, ...status }, ct0: { ref: ct0Ref, ...status },
+    ...(xAccount ? { account: xAccount } : {}) }
+}
+
 const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   'GET state': { answer: stateView },
   'GET x/drafts': { query: ['threadKey', 'ticketId', 'status'], answer: ({ query }) => server.xDrafts.filter(draft =>
@@ -457,6 +469,7 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
     const refusal = server.xSendRefusal
     if (refusal) { server.xSendRefusal = undefined; return refuse(refusal.status, refusal.error) }
     const draft = server.xDrafts[index]!
+    if (xTextLength(body?.text ?? draft.text) > (server.xAccount?.maxReplyLength ?? 280)) return refuse(400, 'X reply exceeds account limit')
     const sent: XDraft = { ...draft, text: body?.text ?? draft.text, status: 'sent', sentAt: '2026-12-03T12:00:00.000Z',
       sentUrl: `https://x.com/agent/status/9${draft.replyToTweetId}` }
     server.xDrafts[index] = sent
@@ -476,6 +489,24 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   } },
   'GET sources': { answer: sourceStatuses },
   'GET settings': { answer: settingsView },
+  'GET credentials/x': { answer: describeFakeXCredential },
+  'PUT credentials/x': { body: true, answer: ({ body }) => {
+    const parsed = XCredentialsInput.safeParse(body)
+    if (!parsed.success) return refuse(400, 'Provide authToken and ct0, or rawCookie')
+    try { if ('rawCookie' in parsed.data) extractXCookies(parsed.data.rawCookie) }
+    catch (error) { return refuse(400, (error as Error).message) }
+    server.xAccount = { handle: 'agent', userId: '123', isBlueVerified: false, maxReplyLength: 280, checkedAt: new Date().toISOString() }
+    return describeFakeXCredential()
+  } },
+  'POST credentials/x/verify': { answer: () => {
+    if (!server.xAccount) return refuse(400, 'Configure both X cookies first')
+    server.xAccount = { ...server.xAccount, checkedAt: new Date().toISOString() }
+    return describeFakeXCredential()
+  } },
+  'DELETE credentials/x': { answer: () => {
+    delete server.xAccount
+    return describeFakeXCredential()
+  } },
   'GET credentials/telegram': { answer: describeFakeTelegramCredential },
   'PUT credentials/telegram': { body: true, answer: ({ body }) => {
     const token = typeof body?.token === 'string' ? body.token.trim() : ''

@@ -14,6 +14,7 @@ import type { HttpHost } from '../src/app/http.ts'
 import { createCredentialStore } from '../src/infra/credentials.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
+import { xAccountKey } from '../src/sources/x.ts'
 
 type Handler = (req: unknown, res: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
@@ -268,6 +269,99 @@ it('returns 404 for the removed VM dependency installation route and requires ow
   expect(await loopbackNoConn('POST', 'vms/vm1/bind', { github: '' })).toMatchObject({ status: 401 })
   expect(await loopbackNoConn('POST', 'template-sessions', {})).toMatchObject({ status: 401 })
   expect(await loopbackNoConn('DELETE', 'template-sessions/s1')).toMatchObject({ status: 401 })
+})
+
+it('manages X credentials through owner-only same-origin routes and keeps the account limit in state', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'http-x-'))
+  const store = new Store(join(dir, 'test.sqlite'))
+  const cli = join(dir, 'bird')
+  const saved = new Map<string, string>()
+  const native = {
+    resolve: async (ref: string) => saved.get(ref),
+    describe: async (ref: string) => ({ configured: saved.has(ref), source: 'file', writable: true }),
+    set: vi.fn(async (ref: string, value: string) => {
+      if (value === 'test-write-failure') throw new Error(value)
+      saved.set(ref, value)
+    }),
+    unset: async (ref: string) => { saved.delete(ref) },
+  }
+  const credentials = createCredentialStore({ get: (name: string) => name === 'credentials' ? native : undefined }, dir)
+  const wakes = vi.fn()
+  credentials.subscribe(wakes)
+  const auth = 'test-session-cookie', csrf = 'test-csrf-cookie', invalid = 'test-x-rejection'
+  const owner = { cookie: 'owner' }
+  let premium: boolean | 'offline' = true
+  const lookup = vi.fn(async (_url: string, options: RequestInit) => {
+    expect(options.headers).toMatchObject({ 'x-csrf-token': expect.any(String), cookie: expect.stringContaining('auth_token=') })
+    if (premium === 'offline') throw new Error(`upstream included ${auth}`)
+    return Response.json({ ext_is_blue_verified: premium })
+  })
+  try {
+    vi.stubGlobal('fetch', lookup)
+    writeFileSync(cli, `#!${process.execPath}
+if (process.argv.slice(2).join(' ') !== 'whoami --plain') process.exit(1)
+if (process.env.AUTH_TOKEN === ${JSON.stringify(invalid)}) { console.error(process.env.AUTH_TOKEN, process.env.CT0); process.exit(1) }
+console.log('user: @TestAccount\\nuser_id: 123')
+`, { mode: 0o700 })
+    store.saveSettings({ sources: { x: { enabled: false, config: { cli, authTokenRef: 'TEST_AUTH', ct0Ref: 'TEST_CSRF' } } } })
+    const limit = { get: () => 1 }
+    const host = { store, credentials, configured: () => false, sources: {}, executor: { activeCount: () => 0, environmentLoad: () => [] },
+      machine: { stateDir: dir, promptMaxChars: limit, admissionContextMaxPages: limit, admissionContextTimeoutMs: limit } }
+    const request = serve(host, '127.0.0.1', connection)
+    const endpoint = 'credentials/x'
+    for (const [method, path] of [['GET', endpoint], ['PUT', endpoint], ['DELETE', endpoint], ['POST', `${endpoint}/verify`]] as const) {
+      expect((await request(method, path)).status).toBe(401)
+      expect((await request(method, path, undefined, { cookie: 'manager' })).status).toBe(403)
+      expect((await request(method, path, undefined, { ...owner, origin: 'https://evil.example' })).status).toBe(403)
+      expect((await request(method, path, undefined, { ...owner, 'x-orchestrator-request': undefined })).status).toBe(403)
+    }
+    expect((await serve(host)('GET', endpoint)).status).toBe(401)
+    expect(await request('GET', endpoint, undefined, owner)).toEqual({ status: 200, body: { configured: false,
+      authToken: { ref: 'TEST_AUTH', configured: false, writable: true }, ct0: { ref: 'TEST_CSRF', configured: false, writable: true } } })
+    expect((await request('POST', `${endpoint}/verify`, undefined, owner)).status).toBe(400)
+    expect(await request('PUT', endpoint, { rawCookie: `auth_token=${auth}` }, owner)).toEqual({ status: 400, body: { error: 'Missing ct0 cookie' } })
+    expect((await request('PUT', endpoint, { authToken: auth, ct0: csrf, rawCookie: '' }, owner)).status).toBe(400)
+    const rejected = await request('PUT', endpoint, { authToken: invalid, ct0: csrf }, owner)
+    expect(rejected.status).toBe(502)
+    expect(JSON.stringify(rejected)).not.toContain(invalid)
+    expect(JSON.stringify(rejected)).not.toContain(csrf)
+    expect(native.set).not.toHaveBeenCalled()
+    expect(store.get(xAccountKey)).toBeUndefined()
+    const configured = await request('PUT', endpoint, { rawCookie: `Cookie: auth_token=${auth}; ct0=${csrf}` }, owner)
+    expect(configured).toMatchObject({ status: 200, body: { configured: true, account: {
+      handle: 'TestAccount', userId: '123', isBlueVerified: true, maxReplyLength: 4000, checkedAt: expect.any(String) } } })
+    expect(await request('GET', endpoint, undefined, owner)).toEqual(configured)
+    expect((await request('GET', 'state', undefined, owner)).body.xMaxReplyLength).toBe(4000)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    for (const secret of [auth, csrf]) {
+      expect(JSON.stringify(configured)).not.toContain(secret)
+      expect(JSON.stringify(store.db.prepare('SELECT value FROM kv').all())).not.toContain(secret)
+    }
+    expect(saved).toEqual(new Map([['TEST_AUTH', auth], ['TEST_CSRF', csrf]]))
+    const writeFailure = await request('PUT', endpoint, { authToken: 'test-replacement', ct0: 'test-write-failure' }, owner)
+    expect(writeFailure).toEqual({ status: 502, body: { error: 'X credentials are unavailable' } })
+    expect(saved).toEqual(new Map([['TEST_AUTH', auth], ['TEST_CSRF', csrf]]))
+    expect(await request('GET', endpoint, undefined, owner)).toEqual(configured)
+    for (const probe of [false, 'offline'] as const) {
+      premium = probe
+      expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 200, body: { account: {
+        isBlueVerified: false, maxReplyLength: 280 } } })
+    }
+    expect((await request('GET', 'state', undefined, owner)).body.xMaxReplyLength).toBe(280)
+    wakes.mockClear()
+    const removed = await request('DELETE', endpoint, undefined, owner)
+    expect(removed).toMatchObject({ status: 200, body: { configured: false } })
+    expect(removed.body).not.toHaveProperty('account')
+    expect((await request('GET', 'state', undefined, owner)).body).not.toHaveProperty('xMaxReplyLength')
+    expect(store.get(xAccountKey)).toBeUndefined()
+    expect(saved.size).toBe(0)
+    expect(wakes).toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+    credentials.dispose()
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 it('manages write-only Telegram Bot Token credentials via GET / PUT / DELETE credentials/telegram without ever echoing secret characters', async () => {
