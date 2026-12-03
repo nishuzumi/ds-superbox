@@ -9,7 +9,7 @@ import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import { birdRunner, type BirdRunner, type XTweet } from '../src/sources/x-bird.ts'
-import { extractXCookies, pollX, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
+import { compileXSearchQuery, extractXCookies, pollX, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
 
 function fixture(raw: unknown = {}) {
   const values = new Map<string, unknown>()
@@ -134,6 +134,14 @@ console.log('https://x.com/i/status/789')
     vi.unstubAllGlobals()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it('compiles comma-separated multi-keyword queries into OR expressions and accepts optional repository', () => {
+  expect(compileXSearchQuery('ds-superbox, #superbox, super agent')).toBe('ds-superbox OR #superbox OR "super agent"')
+  expect(compileXSearchQuery('ds-superbox，#superbox、超级盒子')).toBe('ds-superbox OR #superbox OR 超级盒子')
+  expect(compileXSearchQuery('"ds-superbox" OR #superbox -is:retweet')).toBe('"ds-superbox" OR #superbox -is:retweet')
+  expect(XConfigSchema.parse({ queries: [{ query: 'ds-superbox, #superbox', repository: '', name: '  ' }] }).queries)
+    .toEqual([{ query: 'ds-superbox, #superbox', repository: undefined, name: undefined }])
 })
 
 it('checks identity every poll, filters self and blocked accounts, clusters conversations, and restores dedupe from KV', async () => {

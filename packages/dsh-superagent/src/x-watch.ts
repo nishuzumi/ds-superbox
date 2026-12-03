@@ -17,19 +17,28 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
     description: { zh: '接收 X 上的提及和关键词搜索结果，回复已记录的推文。', en: 'Receive X mentions and keyword search results, and reply to recorded posts.' },
     schema: XConfigSchema,
     fields: [
-      { key: 'mentions', type: 'switch', label: { zh: '接收提及', en: 'Receive mentions' } },
-      { key: 'queries', type: 'rows', label: { zh: '搜索查询', en: 'Search queries' }, columns: [
-        { key: 'query', type: 'text', label: { zh: '查询', en: 'Query' } },
-        { key: 'repository', type: 'text', label: { zh: '仓库', en: 'Repository' } },
-        { key: 'name', type: 'text', optional: true, label: { zh: '名称', en: 'Name' } },
-      ] },
-      { key: 'blockedHandles', type: 'rows', label: { zh: '屏蔽账号', en: 'Blocked accounts' }, columns: [
-        { key: 'id', type: 'text', label: { zh: '账号', en: 'Handle' } },
-      ] },
-      { key: 'replyMode', type: 'select', label: { zh: '回复模式', en: 'Reply mode' }, options: [
-        { value: 'draft', label: { zh: '审核草稿', en: 'Review drafts' } },
-        { value: 'auto', label: { zh: '自动回复', en: 'Automatically reply' } },
-      ] },
+      { key: 'mentions', type: 'switch', label: { zh: '接收提及', en: 'Receive mentions' },
+        hint: { zh: '打开后，别人在 X 上直接 @ 机器人账号的推文都会收到。', en: 'Receive X posts that directly mention the bot account.' } },
+      { key: 'queries', type: 'rows', label: { zh: '关键词搜索（可选）', en: 'Keyword searches (optional)' },
+        hint: { zh: '主动搜未 @ 机器人的推文。单行可填多个关键词并用逗号分隔（如 ds-superbox, #superbox，命中任一即接收），也支持 X 原生搜索语法（如 "foo" OR #bar -is:retweet）；仓库留空则由智能体自动判断归属，点「+ 添加」可配多组规则。',
+          en: 'Proactively search posts that do not mention the bot. Enter multiple keywords separated by commas (e.g. ds-superbox, #superbox — matches any) or native X query syntax; leave Repository empty to let the agent infer it.' },
+        columns: [
+          { key: 'query', type: 'text', label: { zh: '关键词（多个用逗号分隔，如 #superbox, superagent）', en: 'Keywords (comma-separated, e.g. #superbox, superagent)' } },
+          { key: 'repository', type: 'text', optional: true, label: { zh: '默认仓库（可选，owner/repo）', en: 'Repository (optional, owner/repo)' } },
+          { key: 'name', type: 'text', optional: true, label: { zh: '备注名（可选）', en: 'Label (optional)' } },
+        ] },
+      { key: 'blockedHandles', type: 'rows', label: { zh: '屏蔽账号', en: 'Blocked accounts' },
+        hint: { zh: '名单里的 X 账号发出的推文会在评估前直接丢弃，不消耗模型额度。', en: 'Posts from these X handles are dropped before assessment and never receive replies.' },
+        columns: [
+          { key: 'id', type: 'text', label: { zh: 'X 账号（如 @spam_bot）', en: 'X handle (e.g. @spam_bot)' } },
+        ] },
+      { key: 'replyMode', type: 'select', label: { zh: '回复模式', en: 'Reply mode' },
+        hint: { zh: '审核草稿：回复先存入待审列表，由你确认或编辑后再发出；自动回复：按已登录账号上限自动发出（普通 280 / Premium 4,000）。',
+          en: 'Review drafts holds replies until you approve or edit them; Automatically reply posts within the detected account limit (280 standard / 4,000 Premium).' },
+        options: [
+          { value: 'draft', label: { zh: '审核草稿', en: 'Review drafts' } },
+          { value: 'auto', label: { zh: '自动回复', en: 'Automatically reply' } },
+        ] },
       { key: 'maxRepliesPerHour', type: 'number', min: 1, max: 120, advanced: true, label: { zh: '每小时最多回复', en: 'Maximum replies per hour' } },
       { key: 'pollSeconds', type: 'number', min: 30, max: 600, advanced: true, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / s' } },
       { key: 'failuresBeforeError', type: 'number', min: 1, max: 20, advanced: true, label: { zh: '报错前连续失败次数', en: 'Failures before error' } },

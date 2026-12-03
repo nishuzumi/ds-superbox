@@ -18,8 +18,11 @@ export const XConfigSchema = z.strictObject({
   ct0Ref: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_CT0_REF),
   proxyUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
   mentions: z.boolean().default(true),
-  queries: z.array(z.strictObject({ query: z.string().trim().min(1).max(512),
-    repository: z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/), name: z.string().trim().max(100).optional() })).max(32).default([]),
+  queries: z.array(z.strictObject({
+    query: z.string().trim().min(1).max(512),
+    repository: z.preprocess(blankToUndefined, z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/).optional()),
+    name: z.preprocess(blankToUndefined, z.string().trim().max(100).optional()),
+  })).max(32).default([]),
   pollSeconds: z.number().int().min(30).max(600).default(90),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
   blockedHandles: z.array(z.union([handle, z.strictObject({ id: handle })])
@@ -68,6 +71,32 @@ const triggerId = (id: string) => `x:${id}`
 export const tweetUrl = (author: string, id: string) => `https://x.com/${normalizeHandle(author)}/status/${id}`
 export const runnerFor = (ctx: SourceContext, config: XConfig): BirdRunner => birdRunner(config, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
 
+/** Compiles comma/Chinese-comma separated keywords into an X OR query while preserving native X search syntax. */
+export function compileXSearchQuery(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed || /\bOR\b/.test(trimmed)) return trimmed
+  const terms: string[] = []
+  let current = ''
+  let quote: string | undefined
+  for (const char of trimmed) {
+    if (quote) {
+      current += char
+      if (char === quote) quote = undefined
+    } else if (char === '"' || char === "'") {
+      quote = char
+      current += char
+    } else if (char === ',' || char === '，' || char === '、') {
+      const part = current.trim()
+      if (part) terms.push(part)
+      current = ''
+    } else current += char
+  }
+  const tail = current.trim()
+  if (tail) terms.push(tail)
+  if (terms.length <= 1) return trimmed
+  return terms.map(term => /\s/.test(term) && !/^["'(].*["')]$/.test(term) ? `"${term}"` : term).join(' OR ')
+}
+
 export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRunner, signal?: AbortSignal): Promise<void> {
   const account = await runner.whoami(signal)
   signal?.throwIfAborted()
@@ -82,7 +111,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRun
   const addressed = new Set(mentions.map(tweet => tweet.id))
   const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
   for (const query of config.queries) {
-    for (const tweet of await runner.search(query.query, signal)) {
+    for (const tweet of await runner.search(compileXSearchQuery(query.query), signal)) {
       if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
     }
   }
@@ -98,7 +127,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: BirdRun
       actor: { source: X_SOURCE, id: authorHandle, username: authorHandle }, human: true,
       ...addressed.has(tweet.id) ? { addressed: 'mention' as const } : {},
       at: isoTime(new Date(tweet.createdAt).toISOString()), text: tweet.text, channel, url: tweetUrl(authorHandle, tweet.id),
-      meta: { stream: query ? 'queries' : 'mentions', ...query ? { query: query.query, defaultRepository: query.repository } : {},
+      meta: { stream: query ? 'queries' : 'mentions', ...query ? { query: query.query, ...query.repository ? { defaultRepository: query.repository } : {} } : {},
         ...tweet.inReplyToStatusId ? { parentId: tweet.inReplyToStatusId } : {} },
     }
     await ctx.receive(trigger)
