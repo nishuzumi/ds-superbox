@@ -871,6 +871,24 @@ it('synthesizes fallback Dockerfile omitting git clone /tmp/repo & pure reads, s
   expect(sessions.get(created.id).recommendedBaseImage).toBeUndefined()
   expect(sessions.get(created.id).recommendedBaseReason).toBeUndefined()
   expect(sessions.get(created.id).recommendedAllow).toEqual(['pkg-docker'])
+  const domainReceipt = await specTool.execute({ recommendedDomains: [
+    { name: 'playwright', hosts: ['playwright.dev'] },
+    { name: ' Playwright ', hosts: [' CDN.Playwright.dev ', '*.playwright.dev'], ports: [443, 8443, 443], reason: ' Browser downloads ' },
+    { name: 'deepseek', hosts: ['api.deepseek.com'] },
+  ] })
+  const expectedDomains = [
+    { name: 'playwright', hosts: ['cdn.playwright.dev', '*.playwright.dev'], ports: [443, 8443], reason: 'Browser downloads' },
+    { name: 'deepseek', hosts: ['api.deepseek.com'], ports: [443] },
+  ]
+  expect(domainReceipt).toMatchObject({ recommendedDomains: expectedDomains })
+  for (const host of ['*', 'com', '*.com', 'localhost', 'bad-.example', 'github.com', '*.github.com', 'api.github.com', 'uploads.github.com', '127.0.0.1', '127.1', '[::1]']) {
+    await expect(specTool.execute({ recommendedDomains: [{ name: 'runtime', hosts: [host] }] })).rejects.toThrow()
+  }
+  for (const name of [' WEB-DOCS ', 'public-web', 'pkg-build', 'pkg-build-gh', 'models', 'control', 'github-push', 'github', 'worker-dev']) {
+    await expect(specTool.execute({ recommendedDomains: [{ name, hosts: ['cdn.playwright.dev'] }] })).rejects.toThrow('Reserved rule name')
+  }
+  expect(sessions.get(created.id).recommendedDomains).toEqual(expectedDomains)
+  expect(store.get(KV.templateSessions.session(created.id))?.recommendedDomains).toEqual(expectedDomains)
 
   const emitIdle = () => {
     for (const fn of statusListeners) fn({ agent: fakeAgent, status: 'idle' })
@@ -914,6 +932,7 @@ it('synthesizes fallback Dockerfile omitting git clone /tmp/repo & pure reads, s
   expect(committed.template.dockerfile).toContain('RUN uv python install 3.12')
   const postTpl = controlCalls.find(c => c.method === 'POST' && c.path === '/v1/templates')!
   expect(postTpl.body.dockerfile).toContain('RUN uv python install 3.12')
+  expect(postTpl.body).not.toHaveProperty('recommendedDomains')
   expect(archivedCalls).toContainEqual({
     sessionId: created.dshSessionId!,
     options: { stopActivity: true },

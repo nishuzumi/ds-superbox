@@ -6,6 +6,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -47,6 +48,13 @@ export interface TemplateCatalogEntry {
   allow?: string[]
 }
 
+export interface RecommendedDomainRule {
+  name: string
+  hosts: string[]
+  ports?: number[]
+  reason?: string
+}
+
 type TemplateSpecReceipt = {
   saved: true
   suggestedName?: string
@@ -54,6 +62,7 @@ type TemplateSpecReceipt = {
   dockerfileLines: number
   recommendedBaseImage?: string
   recommendedAllow?: string[]
+  recommendedDomains?: RecommendedDomainRule[]
 }
 
 export interface TemplateBuildSession {
@@ -66,6 +75,7 @@ export interface TemplateBuildSession {
   recommendedBaseImage?: string
   recommendedBaseReason?: string
   recommendedAllow?: string[]
+  recommendedDomains?: RecommendedDomainRule[]
   dshSessionId?: string
   workspaceId?: string
   github?: string
@@ -213,6 +223,26 @@ const ExecArgsSchema = z.object({
   timeoutSec: z.number().min(10).max(300).optional().describe('Command timeout in seconds (10 to 300, default 180).'),
 })
 
+const reservedDomainRuleNames: Record<string, true> = {
+  'web-docs': true, 'public-web': true, 'pkg-build': true, 'pkg-build-gh': true,
+  models: true, control: true, 'github-push': true, github: true, 'worker-dev': true,
+}
+const githubInjectionHosts: Record<string, true> = {
+  'github.com': true, 'api.github.com': true, 'uploads.github.com': true, '*.github.com': true,
+}
+const domainHost = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
+const RecommendedDomainRuleSchema = z.object({
+  name: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{0,30}$/)
+    .refine(name => !Object.hasOwn(reservedDomainRuleNames, name), 'Reserved rule name'),
+  hosts: z.array(z.string().trim().toLowerCase().regex(domainHost).refine(host => {
+    const domain = host.startsWith('*.') ? host.slice(2) : host
+    return domain.length <= 253 && !isIP(domain) && !Object.hasOwn(githubInjectionHosts, host)
+      && URL.parse(`https://${domain}`)?.hostname === domain
+  }, 'Expected a valid domain outside the GitHub injection rules')).min(1).max(16),
+  ports: z.array(z.number().int().min(1).max(65535)).min(1).max(8).optional(),
+  reason: z.string().trim().max(200).optional(),
+})
+
 const UpdateSpecArgsSchema = z.object({
   dockerfile: z
     .string()
@@ -224,6 +254,7 @@ const UpdateSpecArgsSchema = z.object({
   recommendedBaseImage: z.string().regex(IMAGE_REF).optional(),
   recommendedBaseReason: z.string().optional(),
   recommendedAllow: z.array(z.string()).optional(),
+  recommendedDomains: z.array(RecommendedDomainRuleSchema).max(12).optional(),
   suggestedName: z
     .string()
     .max(64)
@@ -252,7 +283,7 @@ CHOOSE A BASE BEFORE INSTALLING:
 - On a Docker-capable base, if the project needs to pull from Docker Hub or GHCR, call \`update_template_spec\` with \`recommendedAllow: ["pkg-docker"]\` and ask the user to select that rule.
 
 MANDATORY ARCHITECTURE & PERSISTENCE RULES:
-1. 100% Isolated Self-Contained Sandbox: Ubuntu 24.04 running as \`root\` (0:0) inside gVisor via \`exec_in_builder\` with ZERO access to host files or host directories. Outbound package-manager access is enabled (apt, npm, pypi, crates.io/rustup, github releases, astral.sh/uv, golang, etc.). When gateway GitHub authentication is active, the sandbox gateway transparently injects GitHub credentials on outbound \`github.com\` and \`api.github.com\` requests (\`GH_TOKEN=gateway-managed\` and \`/etc/gitconfig\` credential helper are pre-configured; NO plaintext token exists inside the container — never search for one).
+1. 100% Isolated Self-Contained Sandbox: Ubuntu 24.04 running as \`root\` (0:0) inside gVisor via \`exec_in_builder\` with ZERO access to host files or host directories. Builders have public HTTP/HTTPS access during the build via \`web-docs\` when that group is available. The gateway blocks access to LAN, host, and metadata endpoints through this public grant. \`web-docs\` is strictly temporary and never inherited by committed templates. When gateway GitHub authentication is active, the sandbox gateway transparently injects GitHub credentials on outbound \`github.com\` and \`api.github.com\` requests (\`GH_TOKEN=gateway-managed\` and \`/etc/gitconfig\` credential helper are pre-configured; NO plaintext token exists inside the container — never search for one).
 2. NEVER install global tools under \`/root\` or \`/home/ubuntu\`! When a Worker VM boots, \`/home/ubuntu\` belongs to the worker runtime.
    - System packages: \`apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ...\`
    - Standalone binaries: \`/opt/tpl/bin\` or \`/usr/local/bin\` (ensure \`mkdir -p /opt/tpl/bin\`)
@@ -270,6 +301,7 @@ MANDATORY ARCHITECTURE & PERSISTENCE RULES:
      - \`dockerfile\`: a clean, reproducible \`Dockerfile\` starting with \`FROM <baseImage>\`, \`USER root\`, the \`/opt\` \`ENV\` & \`/etc/profile.d/truebot-tpl.sh\` setup, consolidated \`RUN\` steps that actually installed/configured the environment (omit temporary \`git clone ... /tmp/repo\`, exploratory reads, or failed commands), and ending with \`USER ubuntu\` and \`WORKDIR /home/ubuntu\`.
      - \`suggestedName\`: short lowercase kebab-case slug without \`sa-tpl-\` (e.g. \`rust-foundry\` or \`py312-data\`).
      - \`suggestedDescription\`: concise 1-line summary of installed toolchains & verified versions.
+   - If the repository or installed toolchain needs outbound access after commit, include \`recommendedAllow\` for existing policy rules or groups (e.g. \`pkg-docker\`, \`pkg-npm\`, \`pkg-go\`, \`pkg-python\`, \`pkg-rust\`, \`pkg-apt\`) and \`recommendedDomains\` for required hosts those rules do not cover. Use structured \`{ name, hosts, ports, reason }\` entries for specific hosts such as \`cdn.playwright.dev\` and \`api.deepseek.com\`. Never recommend \`*\` or \`github.com\`.
    - Finally, summarize the installed tools and verified versions clearly in Chinese (or matching the user's language), ending with:
      TEMPLATE_NAME: <short-lowercase-kebab-slug>
      TEMPLATE_SUMMARY: <concise 1-line summary of installed toolchains & versions>`
@@ -611,8 +643,8 @@ export class TemplateSessions {
     if (!current) throw new Error(`Template builder session ${sessionId} is no longer active`)
     const cleanDockerfile = args.dockerfile === undefined ? undefined : redactSecrets(args.dockerfile).trim()
     const { recommendedBaseImage } = args
-    if (!cleanDockerfile && recommendedBaseImage === undefined && args.recommendedAllow === undefined) {
-      throw new Error('Provide dockerfile, recommendedBaseImage, or recommendedAllow')
+    if (!cleanDockerfile && recommendedBaseImage === undefined && args.recommendedAllow === undefined && args.recommendedDomains === undefined) {
+      throw new Error('Provide dockerfile, recommendedBaseImage, recommendedAllow, or recommendedDomains')
     }
     if (recommendedBaseImage !== undefined && recommendedBaseImage !== current.baseImage && current.availableTemplates !== undefined &&
       !current.availableTemplates.some(entry => entry.image === recommendedBaseImage)) {
@@ -621,6 +653,17 @@ export class TemplateSessions {
     const recommendedAllow = args.recommendedAllow === undefined
       ? undefined
       : VmAllowSchema.parse([...new Set(args.recommendedAllow)])
+    const recommendedDomains = args.recommendedDomains === undefined ? undefined : [
+      ...new Map<string, RecommendedDomainRule>(args.recommendedDomains.map(rule => {
+        const reason = rule.reason ? redactSecrets(rule.reason).trim() : undefined
+        return [rule.name, {
+          name: rule.name,
+          hosts: [...new Set(rule.hosts)],
+          ports: [...new Set(rule.ports ?? [443])],
+          ...(reason ? { reason } : {}),
+        }]
+      })).values(),
+    ]
     const cleanedName = args.suggestedName ? sanitizeTemplateName(args.suggestedName, 31) : undefined
     const validName = cleanedName && TEMPLATE_NAME_RE.test(cleanedName) ? cleanedName : current.suggestedName
     const cleanDesc = args.suggestedDescription?.trim().slice(0, 300) || current.suggestedDescription
@@ -637,6 +680,7 @@ export class TemplateSessions {
           : redactSecrets(args.recommendedBaseReason).trim().slice(0, 240) || undefined,
       } : {}),
       ...(recommendedAllow ? { recommendedAllow } : {}),
+      ...(recommendedDomains ? { recommendedDomains } : {}),
     }
     this.persist(updated)
     return {
@@ -646,6 +690,7 @@ export class TemplateSessions {
       dockerfileLines: updated.dockerfile?.trim().split('\n').length ?? 0,
       ...(updated.recommendedBaseImage ? { recommendedBaseImage: updated.recommendedBaseImage } : {}),
       ...(updated.recommendedAllow ? { recommendedAllow: updated.recommendedAllow } : {}),
+      ...(updated.recommendedDomains ? { recommendedDomains: updated.recommendedDomains } : {}),
     }
   }
 
@@ -704,12 +749,13 @@ export class TemplateSessions {
         output: {
           schema: { type: 'object', additionalProperties: true },
           render: (_args, value) => {
-            const v = value as TemplateSpecReceipt | undefined
+            const v = value as unknown as TemplateSpecReceipt | undefined
             const details = [
               v?.dockerfileLines ? `${v.dockerfileLines} Dockerfile lines` : undefined,
               v?.suggestedName ? `slug: sa-tpl-${v.suggestedName}` : undefined,
               v?.recommendedBaseImage ? `recommendedBaseImage: ${v.recommendedBaseImage}` : undefined,
               v?.recommendedAllow ? `recommendedAllow: ${JSON.stringify(v.recommendedAllow)}` : undefined,
+              v?.recommendedDomains?.length ? `recommendedDomains: ${v.recommendedDomains.map(rule => rule.name).join(', ')}` : undefined,
             ].filter(Boolean).join(', ')
             return [{ type: 'text' as const, text: details ? `Updated template spec (${details}).` : 'Updated template spec.' }]
           },

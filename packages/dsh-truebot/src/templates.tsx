@@ -46,6 +46,13 @@ export interface TemplateSessionMessage {
   at: string
 }
 
+export interface RecommendedDomainRule {
+  name: string
+  hosts: string[]
+  ports?: number[]
+  reason?: string
+}
+
 export interface TemplateBuildSession {
   id: string
   box: string
@@ -63,6 +70,7 @@ export interface TemplateBuildSession {
   recommendedBaseImage?: string
   recommendedBaseReason?: string
   recommendedAllow?: string[]
+  recommendedDomains?: RecommendedDomainRule[]
   memoryMB?: number
   cpus?: number
 }
@@ -182,7 +190,7 @@ function formatSize(bytes?: number): string {
 
 export type RulePolicy = {
   groups?: Record<string, { rules?: string[]; description?: string }>
-  domains?: Record<string, { hosts?: string[]; inject?: unknown; description?: string }>
+  domains?: Record<string, { hosts?: string[]; ports?: number[]; inject?: unknown }>
   routes?: Record<string, { description?: string }>
   destinations?: Record<string, { description?: string }>
   limits?: { memoryMB?: number; cpus?: number; defaultMemoryMB?: number; defaultCpus?: number }
@@ -242,6 +250,124 @@ export function filterRecommendedAllow(policy: RulePolicy | null | undefined, re
   const known = new Set((['groups', 'domains', 'routes', 'destinations'] as const).flatMap(kind => Object.keys(policy[kind] ?? {})))
   const shadowing = githubShadowingSet(policy)
   return [...new Set(recommendedAllow)].filter(k => known.has(k) && !AUTO_GRANTS.has(k) && !shadowing.has(k)).slice(0, 16)
+}
+
+export interface RuleAdviceItem {
+  kind: 'reuse' | 'create'
+  /** Policy rule reused as-is (`reuse` only). */
+  existingName?: string
+  name: string
+  hosts: string[]
+  ports: number[]
+  reason: string
+  coveredNote?: string
+  defaultChecked: boolean
+}
+
+const RESERVED_RULE_NAMES = new Set(['web-docs', 'public-web', 'pkg-build', 'pkg-build-gh', 'models', 'control', 'github-push', 'github', 'worker-dev'])
+const RULE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,30}$/
+const HOST_RE = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
+const DEFAULT_DOMAIN_PORTS = [443, 80]
+
+function policyRuleNames(policy: RulePolicy | null | undefined): Set<string> {
+  return new Set((['groups', 'domains', 'routes', 'destinations'] as const).flatMap(kind => Object.keys(policy?.[kind] ?? {})))
+}
+
+function hostCovers(pattern: string, host: string): boolean {
+  const p = pattern.toLowerCase()
+  const h = host.toLowerCase()
+  return p === h || (p.startsWith('*.') && h.endsWith(p.slice(1)))
+}
+
+/**
+ * Merges the builder's advice with `policy`: recommended rule names that exist and domain advice already
+ * covered by an existing domain rule become `reuse` (checked); uncovered domain advice becomes `create`
+ * (unchecked, name auto-suffixed on collision).
+ */
+export function reconcileRecommendedRules(
+  policy: RulePolicy | null | undefined,
+  recommendedAllow: readonly string[] | undefined,
+  recommendedDomains: readonly RecommendedDomainRule[] | undefined,
+  isGithubBound: boolean,
+): RuleAdviceItem[] {
+  if (!policy) return []
+  const items: RuleAdviceItem[] = filterRecommendedAllow(policy, recommendedAllow).map(name => {
+    const dom = policy.domains?.[name]
+    return {
+      kind: 'reuse',
+      existingName: name,
+      name,
+      hosts: dom?.hosts ?? [],
+      ports: dom ? dom.ports ?? DEFAULT_DOMAIN_PORTS : [],
+      reason: policy.groups?.[name]?.description || '策略库已有规则',
+      defaultChecked: true,
+    }
+  })
+  const shadowing = isGithubBound ? githubShadowingSet(policy) : new Set<string>()
+  const taken = policyRuleNames(policy)
+  for (const rec of recommendedDomains ?? []) {
+    const rawHosts = (rec.hosts ?? []).map(h => h.trim().toLowerCase()).filter(Boolean)
+    const hosts = isGithubBound ? rawHosts.filter(h => !GH_INJECT_HOSTS.has(h)) : rawHosts
+    if (!rec.name || hosts.length === 0) continue
+    const ports = rec.ports?.length ? rec.ports : [443]
+    const covering = Object.entries(policy.domains ?? {}).find(([name, dom]) => {
+      if (name === 'public-web' || AUTO_GRANTS.has(name) || shadowing.has(name) || !dom?.hosts?.length || dom.hosts.includes('*')) return false
+      const existingPorts = dom.ports?.length ? dom.ports : DEFAULT_DOMAIN_PORTS
+      return hosts.every(h => dom.hosts!.some(p => hostCovers(p, h))) && ports.every(p => existingPorts.includes(p))
+    })?.[0]
+    if (covering) {
+      if (items.some(i => i.existingName === covering || (i.existingName && policy.groups?.[i.existingName]?.rules?.includes(covering)))) continue
+      items.push({
+        kind: 'reuse',
+        existingName: covering,
+        name: covering,
+        hosts,
+        ports,
+        reason: rec.reason || `已有规则 ${covering} 已覆盖该域名`,
+        coveredNote: `已由 ${covering} 覆盖 · 直接复用`,
+        defaultChecked: true,
+      })
+      continue
+    }
+    let name = rec.name
+    for (let n = 2; taken.has(name); n++) name = `${rec.name}-${n}`
+    taken.add(name)
+    items.push({ kind: 'create', name, hosts, ports, reason: rec.reason || '', defaultChecked: false })
+  }
+  return items
+}
+
+export interface CreateRuleDraft {
+  name: string
+  hostsText: string
+  portsText: string
+}
+
+/** Validates one checked `create` draft; returns the parsed rule or an error message. */
+export function parseCreateRuleDraft(
+  draft: CreateRuleDraft,
+  opts: { taken: Set<string>; isGithubBound: boolean },
+): { name: string; hosts: string[]; ports: number[] } | { error: string } {
+  const name = draft.name.trim()
+  if (!RULE_NAME_RE.test(name)) return { error: `规则名「${name || '(空)'}」须为小写字母、数字或连字符（1–31 位）` }
+  if (RESERVED_RULE_NAMES.has(name)) return { error: `规则名「${name}」为系统保留名称，请改名` }
+  if (opts.taken.has(name)) return { error: `规则名「${name}」已存在，请改名` }
+  const hosts = [...new Set(draft.hostsText.split(/[\s,，]+/).map(h => h.trim().toLowerCase()).filter(Boolean))]
+  if (hosts.length === 0) return { error: `规则「${name}」至少需要一个域名` }
+  if (hosts.length > 32) return { error: `规则「${name}」最多包含 32 个域名` }
+  for (const h of hosts) {
+    const bare = h.startsWith('*.') ? h.slice(2) : h
+    if (!HOST_RE.test(h) || bare.length > 253) return { error: `规则「${name}」含无效域名（支持子域通配 *.example.com，禁止 * / IP / localhost）：${h}` }
+    if (opts.isGithubBound && GH_INJECT_HOSTS.has(h)) {
+      return { error: `规则「${name}」含 ${h}，会遮蔽绑定仓库的 GitHub 凭证注入，请移除` }
+    }
+  }
+  const portParts = draft.portsText.split(/[\s,，]+/).filter(Boolean)
+  const ports = portParts.length ? portParts.map(Number) : [443]
+  if (ports.some(p => !Number.isInteger(p) || p < 1 || p > 65535)) return { error: `规则「${name}」的端口须为 1–65535 的整数` }
+  const uniquePorts = [...new Set(ports)]
+  if (uniquePorts.length > 8) return { error: `规则「${name}」最多包含 8 个端口` }
+  return { name, hosts, ports: uniquePorts }
 }
 
 /** Shared extra-egress picker: package-manager groups first, then other groups / domains / destinations. */
@@ -546,7 +672,7 @@ function StartSessionModal({
       onClose={busy ? () => {} : onClose}
       title="启动环境构建 Session"
       closeLabel="关闭"
-      description="系统将拉起一台零宿主机文件挂载的隔离构建容器（自动临时放行软件源 pkg-build）；若已配置 GITHUB_TOKEN，网关将透明代注入 GitHub 访问权限（明文 Token 不进容器），Agent 可直接在容器内拉取参考仓库扫描依赖与试跑验证，固化镜像时自动擦除 /tmp 临时目录。"
+      description="系统将拉起一台零宿主机文件挂载的隔离构建容器：构建期自动临时放行软件源（pkg-build）与公网 HTTP/HTTPS（web-docs，严格封禁内网 / 宿主机 / 云元数据地址），该出网权限仅限构建期、绝不继承到固化后的模版；若已配置 GITHUB_TOKEN，网关将透明代注入 GitHub 访问权限（明文 Token 不进容器），固化镜像时自动擦除 /tmp 临时目录。"
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
@@ -644,16 +770,27 @@ function StartSessionModal({
   )
 }
 
+interface CreateAdviceState extends CreateRuleDraft {
+  key: string
+  reason: string
+  checked: boolean
+  editing: boolean
+}
+
 function CommitTemplateModal({
   session,
   policy,
   superagentCall,
+  apiCall,
+  onReload,
   onClose,
   onCommitted,
 }: {
   session: TemplateBuildSession
   policy: RulePolicy | undefined
   superagentCall: (method: string, path: string, body?: unknown) => Promise<any>
+  apiCall: (method: string, path: string, body?: unknown) => Promise<any>
+  onReload: () => Promise<void>
   onClose: () => void
   onCommitted: (template: TemplateItem, bindAfterCommit: boolean) => Promise<void>
 }) {
@@ -669,15 +806,45 @@ function CommitTemplateModal({
   const [cleanup, setCleanup] = useState(true)
   const [allow, setAllow] = useState<string[]>([])
   const [allowFromAdvice, setAllowFromAdvice] = useState(false)
-  const adviceAppliedRef = useRef(false)
   const shadowing = useMemo(() => githubShadowingSet(policy), [policy])
-  const advisedAllow = useMemo(() => filterRecommendedAllow(policy, session.recommendedAllow), [policy, session.recommendedAllow])
+  // Advice is reconciled once against the first policy snapshot so reloads mid-submit don't reshuffle rows.
+  const [reuseAdvice, setReuseAdvice] = useState<RuleAdviceItem[]>([])
+  const [creates, setCreates] = useState<CreateAdviceState[]>([])
+  const adviceAppliedRef = useRef(false)
+  const createdRef = useRef(new Map<string, string>())
   useEffect(() => {
-    if (adviceAppliedRef.current || advisedAllow.length === 0) return
+    if (adviceAppliedRef.current || !policy) return
     adviceAppliedRef.current = true
-    setAllow(prev => [...new Set([...prev, ...advisedAllow])].slice(0, 16))
-    setAllowFromAdvice(true)
-  }, [advisedAllow])
+    const items = reconcileRecommendedRules(policy, session.recommendedAllow, session.recommendedDomains, Boolean(session.github))
+    const reuse = items.filter(i => i.kind === 'reuse')
+    setReuseAdvice(reuse)
+    setCreates(
+      items
+        .filter(i => i.kind === 'create')
+        .map((i, idx) => ({
+          key: `${idx}:${i.name}`,
+          name: i.name,
+          hostsText: i.hosts.join(', '),
+          portsText: i.ports.join(', '),
+          reason: i.reason,
+          checked: i.defaultChecked,
+          editing: false,
+        })),
+    )
+    if (reuse.length) {
+      setAllow(prev => [...new Set([...prev, ...reuse.map(i => i.existingName!)])].slice(0, 16))
+      setAllowFromAdvice(true)
+    }
+  }, [policy, session.recommendedAllow, session.recommendedDomains, session.github])
+  const updateCreate = (key: string, patch: Partial<CreateAdviceState>) =>
+    setCreates(prev => prev.map(c => (c.key === key ? { ...c, ...patch } : c)))
+  const adviceTotal = reuseAdvice.length + creates.length
+  const reuseChecked = reuseAdvice.filter(i => allow.includes(i.existingName!)).length
+  const createChecked = creates.filter(c => c.checked).length
+  const adviceSummary =
+    reuseChecked || createChecked
+      ? `固化时将${[reuseChecked ? `复用 ${reuseChecked} 条已有规则` : '', createChecked ? `自动新建 ${createChecked} 条域名规则` : ''].filter(Boolean).join(' + ')}`
+      : '未启用建议的运行态网络规则'
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -703,15 +870,49 @@ function CommitTemplateModal({
       setErr('版本号 Tag 须由字母、数字、点、下划线或连字符组成（例如 v1、2026.11）')
       return
     }
+    const isGithubBound = Boolean(session.github)
+    const taken = policyRuleNames(policy)
+    for (const created of createdRef.current.keys()) taken.delete(created)
+    const toCreate: Array<{ name: string; hosts: string[]; ports: number[] }> = []
+    for (const draft of creates.filter(c => c.checked)) {
+      const parsed = parseCreateRuleDraft(draft, { taken, isGithubBound })
+      if ('error' in parsed) {
+        setErr(parsed.error)
+        updateCreate(draft.key, { editing: true })
+        return
+      }
+      taken.add(parsed.name)
+      toCreate.push(parsed)
+    }
+    const finalAllow = [...new Set([...allow, ...toCreate.map(c => c.name)])]
+    if (finalAllow.length > 16) {
+      setErr(`模版默认网络规则最多 16 条（当前 ${finalAllow.length} 条），请取消部分勾选`)
+      return
+    }
     setBusy(true)
     try {
+      for (const item of toCreate) {
+        const fingerprint = JSON.stringify({ hosts: item.hosts, ports: item.ports })
+        if (createdRef.current.get(item.name) === fingerprint) continue
+        try {
+          await apiCall('PUT', `rules/domains/${encodeURIComponent(item.name)}`, {
+            hosts: item.hosts,
+            ports: item.ports,
+          })
+        } catch (e) {
+          if (createdRef.current.size) await onReload().catch(() => {})
+          throw new Error(`新建网络规则 ${item.name} 失败，已中止固化：${e instanceof Error ? e.message : String(e)}`)
+        }
+        createdRef.current.set(item.name, fingerprint)
+      }
+      if (toCreate.length) await onReload()
       const res = await superagentCall('POST', `template-sessions/${encodeURIComponent(session.id)}/commit`, {
         name: cleanSlug,
         tag: cleanTag,
         description: description.trim(),
         ...(dockerfileText.trim() ? { dockerfile: dockerfileText.trim() } : {}),
         cleanup,
-        ...(allow.length ? { allow } : {}),
+        ...(finalAllow.length ? { allow: finalAllow } : {}),
         destroyBox: true,
       })
       const committed = (res?.template ?? res) as TemplateItem
@@ -816,6 +1017,92 @@ function CommitTemplateModal({
             data-truebot-commit-dockerfile=""
           />
         </div>
+
+        {adviceTotal > 0 && (
+          <div className="tb-advise-box" data-truebot-rule-advisor="">
+            <div className="tb-advise-head">
+              <span className="tb-advise-title">
+                构建助手建议的运行态网络规则
+                <Tag tone="quiet">{reuseChecked + createChecked} / {adviceTotal} 已允许</Tag>
+              </span>
+              <small className="dt-hint">仅作用于固化后模版；已有规则直接复用，缺失规则勾选后自动新建</small>
+            </div>
+            {reuseAdvice.map(item => (
+              <div className="tb-advise-row" key={`reuse:${item.existingName}`} data-advice-reuse={item.existingName}>
+                <div className="tb-advise-main">
+                  <input
+                    type="checkbox"
+                    checked={allow.includes(item.existingName!)}
+                    disabled={busy}
+                    onChange={e => {
+                      const ruleName = item.existingName!
+                      const on = e.target.checked
+                      setAllow(prev => (on ? [...new Set([...prev, ruleName])].slice(0, 16) : prev.filter(r => r !== ruleName)))
+                    }}
+                    aria-label={`允许规则 ${item.name}`}
+                  />
+                  <div className="tb-advise-copy">
+                    <div className="tb-advise-line">
+                      <span className="tb-mono">{item.name}</span>
+                      <Tag tone="success">{item.coveredNote ? `已覆盖 · 复用 ${item.existingName}` : '策略库已有 · 直接复用'}</Tag>
+                      {item.hosts.length > 0 && (
+                        <span className="tb-advise-hosts tb-mono">{item.hosts.join(', ')}:{item.ports.join(',')}</span>
+                      )}
+                    </div>
+                    {item.reason && <div className="tb-advise-reason">{item.reason}</div>}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {creates.map(c => (
+              <div className="tb-advise-row" key={c.key} data-advice-create={c.name}>
+                <div className="tb-advise-main">
+                  <input
+                    type="checkbox"
+                    checked={c.checked}
+                    disabled={busy}
+                    onChange={e => updateCreate(c.key, { checked: e.target.checked })}
+                    aria-label={`新建规则 ${c.name}`}
+                  />
+                  <div className="tb-advise-copy">
+                    <div className="tb-advise-line">
+                      <span className="tb-mono">{c.name || '(未命名)'}</span>
+                      <Tag tone="info">策略库缺失 · 勾选自动新建</Tag>
+                      <span className="tb-advise-hosts tb-mono">{c.hostsText}:{c.portsText || '443'}</span>
+                    </div>
+                    {c.reason && <div className="tb-advise-reason">{c.reason}</div>}
+                  </div>
+                  <button
+                    type="button"
+                    className="tb-link-btn tb-advise-toggle"
+                    disabled={busy}
+                    onClick={() => updateCreate(c.key, { editing: !c.editing })}
+                    aria-expanded={c.editing}
+                  >
+                    {c.editing ? '收起' : '编辑'}
+                  </button>
+                </div>
+                {c.editing && (
+                  <div className="tb-advise-edit">
+                    <label className="tb-field">
+                      <span>规则名</span>
+                      <Input value={c.name} disabled={busy} onChange={e => updateCreate(c.key, { name: e.target.value })} data-advice-field="name" />
+                    </label>
+                    <label className="tb-field">
+                      <span>域名（逗号分隔，支持 *.example.com）</span>
+                      <Input value={c.hostsText} disabled={busy} onChange={e => updateCreate(c.key, { hostsText: e.target.value })} data-advice-field="hosts" />
+                    </label>
+                    <label className="tb-field">
+                      <span>端口</span>
+                      <Input value={c.portsText} disabled={busy} onChange={e => updateCreate(c.key, { portsText: e.target.value })} placeholder="443" data-advice-field="ports" />
+                    </label>
+                  </div>
+                )}
+              </div>
+            ))}
+            <small className="dt-hint tb-advise-summary" data-truebot-advice-summary="">{adviceSummary}</small>
+          </div>
+        )}
 
         <TemplateAllowPicker
           policy={policy}
@@ -984,6 +1271,13 @@ export function TemplatesTab({
   const commitSession = useMemo(
     () => (commitSessionId ? sessions.find(s => s.id === commitSessionId) ?? null : null),
     [sessions, commitSessionId],
+  )
+  const adviceCount = useMemo(
+    () =>
+      activeSession
+        ? reconcileRecommendedRules(policy, activeSession.recommendedAllow, activeSession.recommendedDomains, Boolean(activeSession.github)).length
+        : 0,
+    [policy, activeSession],
   )
 
   // Collapse the terminal whenever the active build session changes
@@ -1189,6 +1483,9 @@ export function TemplatesTab({
               {activeSession.suggestedName && (
                 <Tag tone="outline">建议模版名：sa-tpl-{activeSession.suggestedName}</Tag>
               )}
+              {adviceCount > 0 && (
+                <Tag tone="info">{adviceCount} 条运行态规则建议</Tag>
+              )}
             </div>
 
             <div className="tb-inline">
@@ -1215,7 +1512,7 @@ export function TemplatesTab({
           </div>
 
           <div className="tb-guide-banner" data-truebot-studio-guard="">
-            <strong>真隔离环境持久化保障：</strong>构建机零宿主机目录挂载，已临时开放软件源出网（<span className="tb-mono">pkg-build</span>），全局工具链默认安装至{' '}
+            <strong>真隔离环境持久化保障：</strong>构建机零宿主机目录挂载，构建期已临时开放软件源与公网 HTTP/HTTPS 出网（<span className="tb-mono">pkg-build</span> + <span className="tb-mono">web-docs</span>，封禁内网 / 宿主机 / 元数据地址，绝不继承到固化后模版），全局工具链默认安装至{' '}
             <span className="tb-mono">/opt</span> 或 <span className="tb-mono">/usr/local</span> 并写入{' '}
             <span className="tb-mono">/etc/profile.d</span>；容器终端与当前构建会话共享同一隔离容器，固化保存时自动擦除 <span className="tb-mono">/tmp</span>、生成等价 Dockerfile 并收回临时构建出网。
             {activeSession.github && (
@@ -1331,6 +1628,8 @@ export function TemplatesTab({
           session={commitSession}
           policy={policy}
           superagentCall={superagentCall}
+          apiCall={apiCall}
+          onReload={onReload}
           onClose={() => setCommitSessionId(null)}
           onCommitted={async (committedTpl, bindAfterCommit) => {
             const targetRepo = commitSession.github
