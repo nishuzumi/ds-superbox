@@ -1,5 +1,5 @@
 /** X reply draft review: second-layer blocks on Ticket views and the X Source detail page. */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { XDraft } from '../app/api.ts'
 import { ApiError, usePoll } from './api.ts'
 import { Button, Tag, TextArea, type TagTone } from './controls.tsx'
@@ -9,10 +9,14 @@ import { errorText, type T } from './text.ts'
 import { ExternalLink, Hint, When } from './widgets.tsx'
 
 export const X_REPLY_LIMIT = 280
+const X_STATUS_URL = /^https:\/\/(?:x|twitter)\.com\/(?:i|[A-Za-z0-9_]{1,15})\/status\/\d+$/
 /** Weighted length as X counts it, mirroring the server's truncation rule (`src/sources/x.ts`): CJK and other wide characters count 2. */
 export const xTextLength = (value: string): number => Array.from(value)
   .reduce((sum, char) => sum + (/[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2), 0)
-export const xStatusUrl = (handle: string, id: string): string => `https://x.com/${handle.replace(/^@/, '')}/status/${id}`
+export const xStatusUrl = (handle: string, id: string): string | undefined => {
+  const clean = handle.replace(/^@/, '')
+  return /^[A-Za-z0-9_]{1,15}$/.test(clean) && /^\d+$/.test(id) ? `https://x.com/${clean}/status/${id}` : undefined
+}
 
 const STATUS_TONES: Readonly<Record<XDraft['status'], TagTone>> = { pending: 'warning', sent: 'success', discarded: 'quiet' }
 type Filter = { ticketId?: string; threadKey?: string; status?: XDraft['status'] }
@@ -27,10 +31,13 @@ function XDraftItem({ draft, onChanged }: { draft: XDraft; onChanged: () => Prom
   const { t, call, notify } = usePanel()
   const [text, setText] = useState(draft.text)
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [error, setError] = useState<string>()
   const length = xTextLength(text)
   const over = length > X_REPLY_LIMIT
   const act = async (action: 'send' | 'discard') => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setError(undefined)
     try {
@@ -43,14 +50,17 @@ function XDraftItem({ draft, onChanged }: { draft: XDraft; onChanged: () => Prom
     } catch (failure) {
       setError(draftError(t, failure))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
   const pending = draft.status === 'pending'
+  const originalUrl = xStatusUrl(draft.authorHandle, draft.replyToTweetId)
+  const sentUrl = draft.status === 'sent' && draft.sentUrl && X_STATUS_URL.test(draft.sentUrl) ? draft.sentUrl : undefined
   return <li className="dt-x-draft" data-x-draft={draft.id} data-status={draft.status}>
     <div className="dt-x-draft-head">
       <span className="dt-x-draft-target">{t('xDrafts.replyTo', { handle: draft.authorHandle })}</span>
-      <ExternalLink href={xStatusUrl(draft.authorHandle, draft.replyToTweetId)}>{t('xDrafts.original')}</ExternalLink>
+      {originalUrl && <ExternalLink href={originalUrl}>{t('xDrafts.original')}</ExternalLink>}
       <Tag tone={STATUS_TONES[draft.status]}>{t(`xDrafts.${draft.status}` as DshSuperagentKey)}</Tag>
       <span className="dt-x-draft-time"><When at={draft.sentAt ?? draft.createdAt} /></span>
     </div>
@@ -67,7 +77,7 @@ function XDraftItem({ draft, onChanged }: { draft: XDraft; onChanged: () => Prom
         </span>
       </div>
     </> : <p className="dt-x-draft-text">{draft.text}</p>}
-    {draft.status === 'sent' && draft.sentUrl && <ExternalLink href={draft.sentUrl}>{t('xDrafts.viewSent')}</ExternalLink>}
+    {sentUrl && <ExternalLink href={sentUrl}>{t('xDrafts.viewSent')}</ExternalLink>}
     {(error ?? draft.error) && <p className="dt-error" role="alert">{error ?? draft.error}</p>}
   </li>
 }
@@ -87,11 +97,16 @@ export function XDraftList({ filter, fallback, empty }: { filter: Filter; fallba
   return <ul className="dt-x-drafts">{data.map(draft => <XDraftItem key={`${draft.id}:${draft.status}`} draft={draft} onChanged={changed} />)}</ul>
 }
 
-/** Ticket-level block: drafts recorded for this Ticket, else for its X Thread. Renders nothing when there are none. */
-export function TicketXDrafts({ ticketId, threadKey }: { ticketId: string; threadKey?: string | undefined }) {
-  const { t } = usePanel()
+/** Ticket-level block: drafts recorded for this Ticket. Stays hidden while loading or when there are none. */
+export function TicketXDrafts({ ticketId }: { ticketId: string }) {
+  const { t, call } = usePanel()
+  const { reload: reloadPanel } = usePanelData()
+  const { data, error, reload } = usePoll(() => call('GET x/drafts', { query: { ticketId } }), [call, ticketId], 10000)
+  const changed = async () => { await Promise.all([reload(), reloadPanel().catch(() => {})]) }
+  if (error && !data) return <p className="dt-error">{errorText(error)}</p>
+  if (!data?.length) return null
   return <div className="dt-x-drafts-block" data-ticket-x-drafts={ticketId}>
     <span className="dt-local-summary-label">{t('xDrafts.title')}</span>
-    <XDraftList filter={{ ticketId }} fallback={threadKey ? { threadKey } : undefined} empty={t('xDrafts.empty')} />
+    <ul className="dt-x-drafts">{data.map(draft => <XDraftItem key={`${draft.id}:${draft.status}`} draft={draft} onChanged={changed} />)}</ul>
   </div>
 }

@@ -88,6 +88,8 @@ export interface SourceContext {
   }
   tickets: {
     get(id: string): Ticket | undefined
+    /** All recorded tickets, including ended ones, when the host provides listing. */
+    list?(): Ticket[]
     /** Open tickets, newest first. */
     open(): Ticket[]
     /** Binds an open ticket to follow a Source Thread (`own` when opened by the ticket) so the Thread's close, not a ready report, ends the ticket. */

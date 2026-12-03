@@ -3,7 +3,7 @@
 import { expect, it } from 'vitest'
 import type { XDraft } from '../src/app/api.ts'
 import { zh } from '../src/client/locales.ts'
-import { xTextLength } from '../src/client/x-drafts.tsx'
+import { xStatusUrl, xTextLength } from '../src/client/x-drafts.tsx'
 import type { SourceKind } from '../src/sources/kind.ts'
 import { xKind } from '../src/x-watch.ts'
 import { usePanel, mount, all, at, click, type, openSource } from './fixtures/panel.tsx'
@@ -25,9 +25,13 @@ function xTask() {
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 const button = (root: HTMLElement, name: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === name)!
 
-it('counts X text the way X does', () => {
+it('counts X text the way X does and validates X status URLs', () => {
   expect(xTextLength('abc')).toBe(3)
   expect(xTextLength('修复')).toBe(4)
+  expect(xTextLength('…')).toBe(2)
+  expect(xStatusUrl('@alice', '101')).toBe('https://x.com/alice/status/101')
+  expect(xStatusUrl('javascript:alert(1)', '101')).toBeUndefined()
+  expect(xStatusUrl('alice', '101/../../evil')).toBeUndefined()
 })
 
 it('keeps the X kanban card to a tag, and reviews, edits and sends its reply draft in the card dialog', async () => {

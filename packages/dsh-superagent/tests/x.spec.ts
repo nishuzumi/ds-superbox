@@ -9,7 +9,7 @@ import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import { birdRunner, type BirdRunner, type XTweet } from '../src/sources/x-bird.ts'
-import { pollX, XConfigSchema, xDraftServices, xReplies } from '../src/sources/x.ts'
+import { pollX, truncateXReply, XConfigSchema, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
 
 function fixture(raw: unknown = {}) {
   const values = new Map<string, unknown>()
@@ -48,12 +48,13 @@ const auth = process.env.AUTH_TOKEN
 const ct0 = process.env.CT0
 if (!auth || !ct0 || args.some(arg => arg.includes(auth) || arg.includes(ct0))) process.exit(2)
 if (process.env.HTTP_PROXY !== 'http://127.0.0.1:8080' || process.env.HTTPS_PROXY !== process.env.HTTP_PROXY) process.exit(3)
-if (args[0] === 'whoami' && args[1] === '--json') console.log(JSON.stringify({ handle: 'robot', userId: '11' }))
+if (args[0] === 'whoami') console.log(JSON.stringify({ handle: 'robot', userId: '11' }))
 else if (args[0] === 'mentions') console.log(JSON.stringify([{ id: '1', createdAt: '2026-12-01T00:00:00Z', author: { username: 'Alice' }, text: auth + ' ' + ct0 }]))
 else { console.error('HTTP 429', auth, ct0); process.exit(1) }
 `, { mode: 0o700 })
     const resolve = vi.fn(async (ref: string) => ref === 'X_AUTH_TOKEN' ? auth : ct0)
     const runner = birdRunner(XConfigSchema.parse({ cli, proxyUrl: 'http://127.0.0.1:8080' }), resolve)
+    expect(XConfigSchema.parse({ cli: '', proxyUrl: '   ' })).toMatchObject({ cli: undefined, proxyUrl: undefined })
     expect(await runner.whoami()).toEqual({ handle: 'robot', userId: '11' })
     expect((await runner.mentions())[0]?.text).toBe('[redacted] [redacted]')
     await expect(runner.search('#test')).rejects.toMatchObject({ message: 'X rate limit reached', rateLimited: true })
@@ -96,8 +97,12 @@ it('auto replies only to recorded targets, truncates with the link intact, honor
     expect(await replies.outbound(message)).toBe('sent')
     const [replyId, text] = runner.reply.mock.calls[0]!
     expect(replyId).toBe('10')
-    expect(text).toMatch(/…\nhttps:\/\/github.com\/acme\/router\/pull\/2$/)
-    expect(text.replaceAll('界', 'xx').length).toBeLessThanOrEqual(280)
+    expect(text).toMatch(/…\nhttps:\/\/github\.com\/acme\/router\/pull\/2$/)
+    expect(xTextLength(text)).toBeLessThanOrEqual(280)
+    expect(xTextLength(truncateXReply('A'.repeat(300)))).toBeLessThanOrEqual(280)
+    const withPunct = truncateXReply(`${'A'.repeat(300)} https://x.com/alice/status/10.`)
+    expect(xTextLength(withPunct)).toBeLessThanOrEqual(280)
+    expect(withPunct).toMatch(/…\nhttps:\/\/x\.com\/alice\/status\/10$/)
     expect(await xReplies(ctx, () => true, () => runner).outbound(message)).toBe('sent')
     expect(runner.reply).toHaveBeenCalledTimes(1)
     await expect(replies.outbound({ ...message, id: 'msg-2' })).rejects.toMatchObject({ status: 429 })

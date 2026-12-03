@@ -2,13 +2,5 @@
   "meta": {
     "title": "Superagent",
     "description": "监听单个 GitHub 仓库，把获授权的请求转为 Ticket，并在各自的 DSH 会话中执行。"
-  },
-  "xDrafts": {
-    "title": "X 回复草稿",
-    "pending": "待发送",
-    "sent": "已发送",
-    "discarded": "已丢弃",
-    "send": "发送回复",
-    "discard": "丢弃草稿"
   }
 }

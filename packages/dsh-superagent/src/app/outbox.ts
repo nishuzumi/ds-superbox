@@ -3,6 +3,7 @@ import type { OutboundMessage, Outbox as OutboxPort, ReplyStatus } from '../core
 import type { Commands } from '../infra/commands.ts'
 import { checkedImText } from '../infra/text.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
+import { XDraftError } from '../sources/x.ts'
 import { FAILURES_BEFORE_ERROR, Later, type Effects } from './effects.ts'
 import type { Store } from './store.ts'
 
@@ -51,7 +52,12 @@ export class Outbox implements OutboxPort {
       ? { ...receipt, text: await this.host.redactOutbound(receipt.text, this.host.repository?.(receipt)) }
       : receipt
     if (store.receipts.get(id)?.status !== 'pending') return
-    const result = await sources.send(message, commands)
+    let result: 'sent' | 'gone' | 'waiting'
+    try { result = await sources.send(message, commands) }
+    catch (error) {
+      if (error instanceof XDraftError && error.status === 429) throw new Later(error.message)
+      throw error
+    }
     if (result === 'waiting') throw new Later('The Source is not installed')
     store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
   }

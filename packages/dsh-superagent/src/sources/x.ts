@@ -9,12 +9,13 @@ import type { SourceRegistry } from './registry.ts'
 
 export const X_SOURCE = 'x'
 const handle = z.string().trim().regex(/^@?[A-Za-z0-9_]{1,15}$/)
+const blankToUndefined = (value: unknown) => typeof value === 'string' && !value.trim() ? undefined : value
 export const normalizeHandle = (value: string): string => value.replace(/^@/, '').toLowerCase()
 export const XConfigSchema = z.strictObject({
-  cli: z.string().trim().min(1).max(500).optional(),
+  cli: z.preprocess(blankToUndefined, z.string().trim().min(1).max(500).optional()),
   authTokenRef: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_AUTH_TOKEN_REF),
   ct0Ref: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_CT0_REF),
-  proxyUrl: z.url({ protocol: /^https?$/ }).optional(),
+  proxyUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
   mentions: z.boolean().default(true),
   queries: z.array(z.strictObject({ query: z.string().trim().min(1).max(512),
     repository: z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/), name: z.string().trim().max(100).optional() })).max(32).default([]),
@@ -85,19 +86,23 @@ export class XDraftError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
+const X_URL_RE = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?]/g
+export const xTextLength = (value: string): number => Array.from(value)
+  .reduce((sum, char) => sum + (/[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2), 0)
+
 export function truncateXReply(input: string): string {
   const text = input.trim()
-  const length = (value: string) => Array.from(value).reduce((sum, char) => sum + (/[\u0000-\u10ff\u2000-\u200d\u2010-\u201f\u2032-\u2037]/u.test(char) ? 1 : 2), 0)
-  if (length(text) <= 280) return text
-  const urls = text.match(/https?:\/\/[^\s<>()]+/g) ?? []
+  if (xTextLength(text) <= 280) return text
+  const urls = text.match(X_URL_RE) ?? []
+  const maxBody = 280 - xTextLength('…')
   let suffix = ''
   for (const url of urls) {
-    if (length(suffix) + length(url) + 1 <= 279) suffix += `\n${url}`
+    if (xTextLength(suffix) + xTextLength(url) + 1 <= maxBody) suffix += `\n${url}`
   }
-  let remaining = 279 - length(suffix)
+  let remaining = maxBody - xTextLength(suffix)
   let prefix = ''
-  for (const char of text.replace(/https?:\/\/[^\s<>()]+/g, '')) {
-    remaining -= length(char)
+  for (const char of text.replace(X_URL_RE, '')) {
+    remaining -= xTextLength(char)
     if (remaining < 0) break
     prefix += char
   }
@@ -106,7 +111,7 @@ export function truncateXReply(input: string): string {
 
 export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => boolean,
   makeRunner: (config: XConfig) => BirdRunner = config => runnerFor(ctx, config)): XReplies {
-  let sending = false
+  let sendingId: string | undefined
   const state = ctx.state
   function get(id: string) {
     const draft = state.get(draftKey(id))
@@ -125,17 +130,17 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
     if (sent.includes(id)) return undefined
     const now = Date.now()
     const attempts = (state.get(attemptsKey) ?? []).filter(at => now - at < 3600_000)
-    if (sending || attempts.length >= config.maxRepliesPerHour || now - (attempts.at(-1) ?? -Infinity) < 30_000) {
+    if (sendingId || attempts.length >= config.maxRepliesPerHour || now - (attempts.at(-1) ?? -Infinity) < 30_000) {
       throw new XDraftError(429, 'X reply rate limit reached')
     }
     if (!text) throw new XDraftError(400, 'X reply text is empty')
-    sending = true
+    sendingId = id
     try {
       state.set(attemptsKey, [...attempts, now])
       const url = await makeRunner(config).reply(tweetId, text)
       state.set(sentKey, [...sent, id].slice(-2048))
       return url
-    } finally { sending = false }
+    } finally { sendingId = undefined }
   }
   return {
     list(filter: { threadKey?: string; ticketId?: string; status?: XDraft['status'] } = {}): XDraft[] {
@@ -161,7 +166,7 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
     async send(id: string, edit?: string): Promise<XDraft> {
       const draft = get(id)
       if (draft.status === 'sent') return draft
-      if (draft.status !== 'pending' || sending) throw new XDraftError(409, 'X draft cannot be sent now')
+      if (draft.status !== 'pending' || sendingId) throw new XDraftError(409, 'X draft cannot be sent now')
       const config = ctx.config<XConfig>(X_SOURCE)
       if (!config || !target({ source: X_SOURCE, thread: draft.threadKey, address: { conversationId: draft.conversationId,
         replyToTweetId: draft.replyToTweetId, authorHandle: draft.authorHandle } })) throw new XDraftError(409, 'X reply target is unavailable')
@@ -180,7 +185,7 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
     discard(id: string): XDraft {
       const draft = get(id)
       if (draft.status === 'discarded') return draft
-      if (draft.status !== 'pending' || sending) throw new XDraftError(409, 'X draft cannot be discarded now')
+      if (draft.status !== 'pending' || sendingId === id) throw new XDraftError(409, 'X draft cannot be discarded now')
       const updated: XDraft = { ...draft, status: 'discarded' }
       state.set(draftKey(id), updated)
       return updated

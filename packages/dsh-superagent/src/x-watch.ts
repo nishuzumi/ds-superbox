@@ -89,27 +89,63 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
   await ctx.ready
   let failures = 0
   let rateFailures = 0
-  while (!signal.aborted) {
-    const config = ctx.config<XConfig>(X_SOURCE)
-    let seconds = config?.pollSeconds ?? 5
-    if (!config) {
-      ctx.report(X_SOURCE, health('paused', 'sourceOff'))
-      failures = rateFailures = 0
-    } else if (ctx.configured()) {
-      try {
-        await pollX(ctx, config, runnerFor(ctx, config), signal)
-        failures = rateFailures = 0
-        ctx.report(X_SOURCE, { state: 'ready', detail: 'X polling active' })
-      } catch (error) {
-        if (signal.aborted) return
-        failures++
-        if (error instanceof BirdError && error.rateLimited) seconds = Math.min(3600, seconds * 2 ** Math.min(++rateFailures, 7))
-        else rateFailures = 0
-        if (failures >= config.failuresBeforeError) ctx.report(X_SOURCE, health('error', 'pollFailures', { count: String(failures), error: String(error) }))
-      }
+  let readyOnce = false
+  let wakePending = false
+  let activeAbort: AbortController | undefined
+  const unsubscribeWake = ctx.onWake?.(() => {
+    wakePending = true
+    activeAbort?.abort()
+  })
+  const waitPause = async (ms: number): Promise<void> => {
+    if (signal.aborted || wakePending) {
+      wakePending = false
+      return
     }
-    await pause(seconds * 1000, signal)
+    const wait = new AbortController()
+    activeAbort = wait
+    const onStop = () => wait.abort()
+    signal.addEventListener('abort', onStop, { once: true })
+    try { await pause(ms, wait.signal) }
+    finally {
+      signal.removeEventListener('abort', onStop)
+      if (activeAbort === wait) activeAbort = undefined
+      wakePending = false
+    }
   }
+  try {
+    while (!signal.aborted) {
+      wakePending = false
+      const config = ctx.config<XConfig>(X_SOURCE)
+      let seconds = config?.pollSeconds ?? 5
+      if (!config) {
+        ctx.report(X_SOURCE, health('paused', 'sourceOff'))
+        failures = rateFailures = 0
+        readyOnce = false
+        seconds = 5
+      } else if (!ctx.configured()) {
+        ctx.report(X_SOURCE, health('paused', 'setupPending'))
+        failures = rateFailures = 0
+        readyOnce = false
+        seconds = 5
+      } else {
+        try {
+          await pollX(ctx, config, runnerFor(ctx, config), signal)
+          failures = rateFailures = 0
+          readyOnce = true
+          ctx.report(X_SOURCE, { state: 'ready', detail: 'X polling active' })
+        } catch (error) {
+          if (signal.aborted) return
+          failures++
+          if (error instanceof BirdError && error.rateLimited) seconds = Math.min(3600, seconds * 2 ** Math.min(++rateFailures, 7))
+          else rateFailures = 0
+          if (!readyOnce || failures >= config.failuresBeforeError) {
+            ctx.report(X_SOURCE, health('error', 'pollFailures', { count: String(failures), error: String(error) }))
+          }
+        }
+      }
+      await waitPause(seconds * 1000)
+    }
+  } finally { unsubscribeWake?.() }
 }
 
 export const name = 'dsh-superagent-x'

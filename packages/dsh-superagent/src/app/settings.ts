@@ -60,7 +60,7 @@ const telegramAccountsChanged = (before: SettingsValue, after: SettingsValue): b
 
 function xAccountFields(settings: SettingsValue): string {
   const config = settings.sources.x?.config
-  return JSON.stringify([config?.cli, config?.proxyUrl, config?.authTokenRef ?? DEFAULT_X_AUTH_TOKEN_REF,
+  return JSON.stringify([config?.cli || undefined, config?.proxyUrl || undefined, config?.authTokenRef ?? DEFAULT_X_AUTH_TOKEN_REF,
     config?.ct0Ref ?? DEFAULT_X_CT0_REF, config?.replyMode ?? 'draft'])
 }
 

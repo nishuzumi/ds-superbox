@@ -451,6 +451,8 @@ export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promi
       try { await pollReleases(ctx, repository, signal) }
       catch (error) { if (!stopped(ctx, round)) round.failures.push(`${repository} releases: ${String(error)}`) }
     }
+  } else {
+    for (const repository of watchedRepos(ctx)) ctx.state.set(KV.github.releaseCursor(repository.toLowerCase()), undefined)
   }
   if ('error' in notified && !fallbackMentions) throw notified.error
   const { count, interval } = fallbackMentions ? { count: 0, interval: 60 } : (notified as { value: { count: number; interval: number } }).value

@@ -50,7 +50,7 @@ export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref:
   }
   return {
     async whoami(signal) {
-      const output = await run(config.cli ? ['whoami', '--json'] : ['whoami', '--plain'], signal)
+      const output = await run(['whoami', '--plain'], signal)
       try {
         if (output.trimStart().startsWith('{')) return Identity.parse(JSON.parse(output))
         return Identity.parse({ handle: /^user:\s*@([\w]+)\b/m.exec(output)?.[1], userId: /^user_id:\s*(\d+)\b/m.exec(output)?.[1] })
@@ -61,7 +61,7 @@ export function birdRunner(config: { cli?: string; authTokenRef: string; ct0Ref:
     thread: (id, signal) => tweets(['thread', '--json', Id.parse(id)], signal),
     async reply(id, text) {
       const output = await run(['reply', '--plain', '--', Id.parse(id), text])
-      return /https:\/\/(?:x|twitter)\.com\/[\w/]+\/status\/\d+/.exec(output)?.[0]
+      return /https:\/\/(?:x|twitter)\.com\/(?:i|[A-Za-z0-9_]{1,15})\/status\/\d+/.exec(output)?.[0]
     },
   }
 }
