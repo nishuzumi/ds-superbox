@@ -47,10 +47,14 @@ it('keeps the X kanban card to a tag, and reviews, edits and sends its reply dra
   await click(card)
   const item = dialog().querySelector<HTMLElement>('[data-x-draft="d1"]')!
   expect(item.querySelector('a')?.getAttribute('href')).toBe('https://x.com/alice/status/101')
-  expect(item.textContent).toContain('回复 @alice')
+  expect(item.querySelector('[data-x-draft-target]')?.textContent).toBe('@alice')
   expect(item.querySelector('.dt-tag')?.textContent).toBe(zh['xDrafts.pending'])
+  expect(item.querySelector('textarea')).toBeNull()
+  expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe(`${xTextLength('已修复，见 PR #12')} / 280`)
+  await click(item.querySelector<HTMLElement>('.dt-x-draft-text')!)
+  expect(item.textContent).toContain('回复 @alice')
   const area = item.querySelector('textarea')!
-  expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe(`${xTextLength(area.value)} / 280`)
+  expect(area.value).toBe('已修复，见 PR #12')
 
   await type(area, '长'.repeat(141))
   expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe('282 / 280')
@@ -85,7 +89,7 @@ it('discards a draft, falling back from the Ticket to its X Thread on the Ticket
   await mount()
   const block = document.querySelector<HTMLElement>('[data-ticket-x-drafts="t1"]')!
   expect(server.requests.map(request => request.path)).toEqual(expect.arrayContaining(['x/drafts?ticketId=t1', 'x/drafts?threadKey=x:100']))
-  await click(button(block, zh['xDrafts.discard']))
+  await click(button(block, zh['xDrafts.discardShort']))
   expect(server.xDrafts[0]!.status).toBe('discarded')
   expect(block.querySelector('[data-x-draft="d2"] .dt-tag')?.textContent).toBe(zh['xDrafts.discarded'])
 })
@@ -101,7 +105,8 @@ it('badges pending drafts on the X Source row and reviews them on the X detail p
   await openSource('x')
   const pending = document.querySelector<HTMLElement>('[data-x-pending-drafts]')!
   expect(all('[data-x-pending-drafts] [data-x-draft]').map(item => item.dataset.xDraft)).toEqual(['d3'])
-  await click(button(pending, zh['xDrafts.send']))
+  expect(pending.querySelector('[data-x-draft="d3"] .dt-tag')).toBeNull()
+  await click(button(pending, zh['xDrafts.sendShort']))
   expect(server.xDrafts[0]!.status).toBe('sent')
   await click(zh['sourceBack'])
   expect(document.querySelector('[data-source-row="x"] [data-x-pending]')).toBeNull()
@@ -263,16 +268,84 @@ it('sizes reply drafts to the logged-in account limit', async () => {
   await click(document.querySelector<HTMLElement>('[data-task-key="ticket:tx"]')!)
   let item = dialog().querySelector<HTMLElement>('[data-x-draft="d5"]')!
   expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe('296 / 4000')
-  expect(button(item, zh['xDrafts.send']).disabled).toBe(false)
+  expect(button(item, zh['xDrafts.sendShort']).disabled).toBe(false)
 
   server.xAccount = { ...server.xAccount, isBlueVerified: false, maxReplyLength: 280 }
   await remount()
   await click(zh['tab.local'])
   await click(document.querySelector<HTMLElement>('[data-task-key="ticket:tx"]')!)
   item = dialog().querySelector<HTMLElement>('[data-x-draft="d5"]')!
-  expect(item.querySelector('.dt-x-draft-count')?.textContent).toBe('296 / 280')
+  expect(item.querySelector('.dt-x-draft-count')?.hasAttribute('data-over')).toBe(true)
+  expect(button(item, zh['xDrafts.sendShort']).disabled).toBe(true)
+  await click(button(item, zh['xDrafts.edit']))
   expect(item.textContent).toContain('超出 280 字上限')
   expect(button(item, zh['xDrafts.send']).disabled).toBe(true)
+})
+
+it('keeps an edit across collapsing, one row open at a time, and sends the edited text', async () => {
+  server.kinds.push(xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind)
+  server.xDrafts = [xDraft('e1'), xDraft('e2', { authorHandle: 'bob' })]
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const list = document.querySelector<HTMLElement>('[data-x-pending-drafts]')!
+  const row = (id: string) => list.querySelector<HTMLElement>(`[data-x-draft="${id}"]`)!
+  await click(button(row('e1'), zh['xDrafts.edit']))
+  await type(row('e1').querySelector('textarea')!, '改过的回复')
+  await click(row('e2').querySelector<HTMLElement>('.dt-x-draft-text')!)
+  expect(list.querySelectorAll('textarea')).toHaveLength(1)
+  expect(row('e2').querySelector('textarea')).not.toBeNull()
+  await click(button(row('e2'), zh['xDrafts.collapse']))
+  expect(list.querySelector('textarea')).toBeNull()
+  expect(row('e1').querySelector('.dt-x-draft-text')?.textContent).toBe('改过的回复')
+  await click(button(row('e1'), zh['xDrafts.sendShort']))
+  expect(server.requests.find(request => request.path === 'x/drafts/e1/send')?.body).toEqual({ text: '改过的回复' })
+})
+
+it('approves pending drafts in bulk after confirming, skipping over-limit ones and stopping at a rate limit', async () => {
+  server.kinds.push(xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind)
+  server.xDrafts = [xDraft('b1'), xDraft('b2', { authorHandle: 'bob' }), xDraft('b3', { text: '长'.repeat(141) })]
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const list = document.querySelector<HTMLElement>('[data-x-pending-drafts]')!
+  expect(list.querySelector('[data-x-pending-count]')?.textContent).toBe('3')
+  const approve = list.querySelector<HTMLButtonElement>('[data-x-batch="send"]')!
+  expect(approve.textContent).toBe('一键同意 (2)')
+
+  await click(approve)
+  expect(dialog().textContent).toContain('另有 1 条超字数或为空')
+  server.xSendRefusal = { status: 429, error: 'X reply rate limit reached' }
+  await click(dialog().querySelector<HTMLElement>('[data-x-batch-confirm]')!)
+  expect(server.requests.filter(request => request.path.startsWith('x/drafts/b')).map(request => request.path)).toEqual(['x/drafts/b1/send'])
+  expect(document.querySelector('.dt-toast')?.textContent).toBe(`已处理 0 条后停止：${zh['xDrafts.rateLimited']}`)
+  expect(list.querySelector('[data-x-draft="b1"] [role="alert"]')?.textContent).toBe(zh['xDrafts.rateLimited'])
+
+  await click(list.querySelector<HTMLElement>('[data-x-batch="send"]')!)
+  await click(dialog().querySelector<HTMLElement>('[data-x-batch-confirm]')!)
+  expect(server.xDrafts.map(draft => draft.status)).toEqual(['sent', 'sent', 'pending'])
+  expect(document.querySelector('.dt-toast')?.textContent).toBe('已发送 2 条回复')
+  expect(all('[data-x-pending-drafts] [data-x-draft]').map(item => item.dataset.xDraft)).toEqual(['b3'])
+  expect(list.querySelector<HTMLButtonElement>('[data-x-batch="send"]')!.disabled).toBe(true)
+})
+
+it('rejects all pending drafts only after confirming', async () => {
+  server.kinds.push(xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind)
+  server.xDrafts = [xDraft('r1'), xDraft('r2')]
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const list = document.querySelector<HTMLElement>('[data-x-pending-drafts]')!
+  await click(list.querySelector<HTMLElement>('[data-x-batch="discard"]')!)
+  expect(dialog().textContent).toContain('将丢弃全部 2 条待审核草稿')
+  await click(button(dialog(), zh['cancel']))
+  expect(server.xDrafts.map(draft => draft.status)).toEqual(['pending', 'pending'])
+  await click(list.querySelector<HTMLElement>('[data-x-batch="discard"]')!)
+  await click(dialog().querySelector<HTMLElement>('[data-x-batch-confirm]')!)
+  expect(server.xDrafts.map(draft => draft.status)).toEqual(['discarded', 'discarded'])
+  expect(document.querySelector('.dt-toast')?.textContent).toBe('已丢弃 2 条草稿')
+  expect(list.textContent).toContain(zh['xDrafts.pendingEmpty'])
+  expect(list.querySelector('[data-x-batch]')).toBeNull()
 })
 
 it('offers a repository dropdown populated from accessible GitHub token repositories on X search rows', async () => {

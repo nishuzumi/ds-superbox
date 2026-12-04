@@ -1715,8 +1715,8 @@ function SourceDetail({ source, status, tab, onSaved }: {
     <div hidden={tab !== 'config'}>{isX && <XAccountBar data={xCredentials} error={xCreds.error} reload={xCreds.reload} />}
       <SourceCard source={source} xCredentials={xCredentials} onSaved={onSaved} />
       {source.id === 'x' && <section className="dt-x-pending" data-x-pending-drafts="">
-        <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>
-        <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} />
+        <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} batch
+          title={<h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>} />
       </section>}</div>
     {tab === 'runtime' && <SourceRuntime id={source.id} status={status} onSaved={onSaved} />}
   </div>

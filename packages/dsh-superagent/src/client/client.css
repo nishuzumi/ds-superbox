@@ -552,14 +552,30 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-x-pending { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
 .dt-x-pending-title { margin: 0; font-size: 14px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .dt-x-drafts-block { display: flex; flex-direction: column; gap: 8px; }
-.dt-x-drafts { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.dt-x-draft { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
-.dt-x-draft-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
-.dt-x-draft-target { font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dt-x-draft-time { margin-left: auto; font-size: 12px; color: var(--dsw-alias-label-caption); white-space: nowrap; }
-.dt-x-draft-text { margin: 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); }
+.dt-x-drafts-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
+.dt-x-drafts-hint { min-width: 0; font-size: 12px; color: var(--dsw-alias-label-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-x-batch { flex: none; margin-left: auto; }
+.dt-x-batch > button { font-variant-numeric: tabular-nums; }
+.dt-x-batch > button[data-x-batch='discard']:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary); }
+.dt-x-batch > button[data-x-batch='send'] { color: var(--dsw-alias-label-primary); }
+.dt-x-batch > button:disabled { opacity: 0.4; cursor: not-allowed; }
+.dt-x-drafts { margin: 0; padding: 0; list-style: none; border-radius: 10px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
+.dt-x-draft { display: flex; align-items: flex-start; gap: 16px; padding: 10px 14px; transition: background 120ms ease; }
+.dt-x-draft + .dt-x-draft { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.dt-x-draft:hover, .dt-x-draft[data-editing] { background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent); }
+.dt-x-draft-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.dt-x-draft-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); }
+.dt-x-draft-target { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-x-draft-time { font-size: 12px; color: var(--dsw-alias-label-caption); white-space: nowrap; }
+.dt-x-draft-text { margin: 0; font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); }
+.dt-x-draft-text[data-editable] { margin-left: -6px; padding: 2px 6px; border-radius: 6px; cursor: text; transition: background 120ms ease, color 120ms ease; }
+.dt-x-draft-text[data-editable]:hover, .dt-x-draft-text[data-editable]:focus-visible { outline: none; background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent); color: var(--dsw-alias-label-primary); }
+.dt-x-draft-side { flex: none; display: inline-flex; align-items: center; gap: 6px; padding-top: 4px; }
+.dt-x-draft-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.dt-x-draft-editor .dt-textarea { max-width: none; min-height: 60px; border-radius: 8px; padding: 8px 10px; }
 .dt-x-draft-foot { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.dt-x-draft-count { min-width: 84px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-caption); }
+.dt-x-draft-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-caption); white-space: nowrap; }
+.dt-x-draft-foot .dt-x-draft-count { min-width: 84px; }
 .dt-x-draft-count[data-over] { color: var(--dsw-alias-state-error-primary); }
 .dt-x-draft-over { font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 .dt-x-draft-actions { display: inline-flex; gap: 8px; margin-left: auto; }
