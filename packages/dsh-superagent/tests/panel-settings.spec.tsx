@@ -426,13 +426,18 @@ it('auto-saves dirty watched repositories and dispatches bindGithub / filterRepo
   await click(find(zh.repoVmViewShared.replace('{count}', '2'), '.dt-modal button'))
   expect(server.openedVms).toEqual([{ vmId: undefined, subtab: undefined, intent: { filterRepo: 'acme/bound-repo' } }])
 
-  // Switching the bound repo to per-ticket VMs only changes the draft until saved
+  // A saved row's dialog writes its policy straight through PUT repos/policy and leaves the card draft clean
+  const policyPuts = () => server.requests.filter(req => req.method === 'PUT' && req.path === 'repos/policy').map(req => req.body)
   await click(policyBtn)
+  expect(document.querySelector('[data-repo-policy-draft-hint]')).toBeNull()
   await click(find(zh.repoVmModePerTicket, '.dt-modal button'))
-  await click(find(zh.repoVmApply, '.dt-modal button'))
+  await click(find(zh.repoVmSave, '.dt-modal button'))
+  expect(policyPuts()).toEqual([{ repository: 'acme/bound-repo', vmMode: 'per-ticket', template: 'sa-repo:0' }])
+  expect(document.querySelector('.dt-repo-policy-modal')).toBeNull()
+  expect(card().querySelector('.dt-savebar')).toBeNull()
   expect(find('临时 VM · sa-repo:0', '#dt-source-github button').parentElement?.classList.contains('dt-repo-vm')).toBe(true)
 
-  // Add a brand-new unbound repo row without saving; the dialog's create shortcut auto-saves then opens bindGithub
+  // Add a brand-new unbound repo row without saving; its dialog applies to the card draft only
   await click(find(zh.githubAddRepo, '#dt-source-github button'))
   const secondInput = () => card().querySelectorAll<HTMLInputElement>('[data-repo-combobox] input')[1]!
   await type(secondInput(), 'acme/demo-repo')
@@ -441,6 +446,13 @@ it('auto-saves dirty watched repositories and dispatches bindGithub / filterRepo
   const bindBtn = find(zh.repoVmPolicyUnbound, '#dt-source-github button')
   expect(bindBtn.parentElement?.classList.contains('dt-repo-vm')).toBe(true)
   await click(bindBtn)
+  expect(document.querySelector('[data-repo-policy-draft-hint]')?.textContent).toBe(zh.repoVmDraftHint)
+  await click(find(zh.repoVmApply, '.dt-modal button'))
+  expect(document.querySelector('.dt-repo-policy-modal')).toBeNull()
+  expect(policyPuts()).toHaveLength(1)
+
+  // The dialog's create shortcut auto-saves the card then opens bindGithub
+  await click(find(zh.repoVmPolicyUnbound, '#dt-source-github button'))
   await click(find(zh.repoVmCreateShared, '.dt-modal button'))
 
   const saveReqs = server.requests.filter(req => req.method === 'PUT' && req.path === 'settings/source:github')
@@ -462,6 +474,64 @@ it('auto-saves dirty watched repositories and dispatches bindGithub / filterRepo
     subtab: undefined,
     intent: { bindGithub: 'acme/demo-repo' },
   })
+  expect(policyPuts()).toHaveLength(1)
+
+  // Switching a saved shared row to per-ticket and creating a template saves the policy first, then opens the template studio
+  await click(document.querySelector<HTMLElement>('[data-repo-policy="acme/demo-repo"]')!)
+  await click(find(zh.repoVmModePerTicket, '.dt-modal button'))
+  await click(find(zh.repoVmTemplateCreateSave, '.dt-modal button'))
+  expect(policyPuts().at(-1)).toEqual({ repository: 'acme/demo-repo', vmMode: 'per-ticket', template: 'sa-repo:0' })
+  expect(server.settings.sources.github?.config.repositories).toContainEqual(
+    { repository: 'acme/demo-repo', vmMode: 'per-ticket', template: 'sa-repo:0' })
+  expect(server.openedVms.at(-1)).toEqual({ vmId: undefined, subtab: undefined,
+    intent: { tab: 'templates', createTemplate: true, bindGithub: 'acme/demo-repo', initialImage: 'sa-repo:0' } })
+  expect(document.querySelector('.dt-repo-policy-modal')).toBeNull()
+
+  // A saved shared row creating a shared VM uses PUT repos/policy (not full-card save) even when the card has an unsaved empty row
+  await click(document.querySelector<HTMLElement>('[data-repo-policy="acme/demo-repo"]')!)
+  await click(find(zh.repoVmModeShared, '.dt-modal button'))
+  await click(find(zh.repoVmSave, '.dt-modal button'))
+  await click(find(zh.githubAddRepo, '#dt-source-github button'))
+  expect(card().querySelector('.dt-savebar')).not.toBeNull()
+  await click(document.querySelector<HTMLElement>('[data-repo-policy="acme/demo-repo"]')!)
+  await click(find(zh.repoVmCreateShared, '.dt-modal button'))
+  expect(server.requests.filter(req => req.method === 'PUT' && req.path === 'settings/source:github')).toHaveLength(1)
+  expect(server.openedVms.at(-1)).toEqual({ vmId: undefined, subtab: undefined, intent: { bindGithub: 'acme/demo-repo' } })
+
+  // A brand-new unsaved row creating a template auto-saves the card first so the repo policy exists on the server when committing
+  const thirdInput = () => card().querySelectorAll<HTMLInputElement>('[data-repo-combobox] input')[2]!
+  await type(thirdInput(), 'acme/new-per-ticket')
+  await click(document.querySelector<HTMLElement>('[data-repo-policy="acme/new-per-ticket"]')!)
+  await click(find(zh.repoVmModePerTicket, '.dt-modal button'))
+  await click(find(zh.repoVmTemplateCreate, '.dt-modal button'))
+  expect(server.requests.filter(req => req.method === 'PUT' && req.path === 'settings/source:github')).toHaveLength(2)
+  expect(server.settings.sources.github?.config.repositories).toContainEqual(
+    { repository: 'acme/new-per-ticket', vmMode: 'per-ticket', template: 'sa-repo:0' })
+  expect(server.openedVms.at(-1)).toEqual({ vmId: undefined, subtab: undefined,
+    intent: { tab: 'templates', createTemplate: true, bindGithub: 'acme/new-per-ticket', initialImage: 'sa-repo:0' } })
+
+  // Direct policy save while a dirty draft exists on that same row syncs the draft row cleanly without reviving cleared fields
+  const draftKey = 'dsh-superagent/draft/master/source:github'
+  sessionStorage.setItem(draftKey, JSON.stringify({
+    base: server.settings.sources.github,
+    value: {
+      ...server.settings.sources.github,
+      config: {
+        ...server.settings.sources.github!.config,
+        repositories: (server.settings.sources.github!.config.repositories as Array<Record<string, unknown>>).map(row =>
+          row.repository === 'acme/demo-repo' ? { repository: 'acme/demo-repo', autoPreview: 'off' } : row),
+      },
+    },
+    revision: server.revisions['source:github'],
+  }))
+  await click(tab(zh['tab.overview']))
+  await click(tab(zh['tab.source']))
+  await openSource('github')
+  expect(card().querySelector('.dt-savebar')).not.toBeNull()
+  await click(document.querySelector<HTMLElement>('[data-repo-policy="acme/demo-repo"]')!)
+  await click(find(zh.repoAutoPreview_inherit, '.dt-repo-policy > .dt-field:last-child button'))
+  await click(find(zh.repoVmSave, '.dt-modal button'))
+  expect(card().querySelector('.dt-savebar')).toBeNull()
 })
 
 it('saves the global auto preview mode and per-repository overrides in shared and per-ticket modes', async () => {
@@ -476,11 +546,10 @@ it('saves the global auto preview mode and per-repository overrides in shared an
   expect(policy('acme/ticket').title).toContain(zh.repoAutoPreviewTitle.replace('{mode}', zh.autoPreview_off))
   await click(policy('acme/shared'))
   await click(preview(zh.autoPreview_all))
-  await click(find(zh.repoVmApply, '.dt-modal button'))
+  await click(find(zh.repoVmSave, '.dt-modal button'))
   await click(policy('acme/ticket'))
   await click(preview(zh.repoAutoPreview_inherit))
-  await click(find(zh.repoVmApply, '.dt-modal button'))
-  await click(find(zh.save, '#dt-source-github button'))
+  await click(find(zh.repoVmSave, '.dt-modal button'))
   expect(server.settings.sources.github?.config.repositories).toEqual([
     { repository: 'acme/shared', autoPreview: 'all' },
     { repository: 'acme/ticket', vmMode: 'per-ticket', template: 'sa-repo:0' },

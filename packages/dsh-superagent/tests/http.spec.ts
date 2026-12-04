@@ -12,10 +12,12 @@ import { UserError } from '../src/core/index.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
 import type { HttpHost } from '../src/app/http.ts'
+import { GithubConfigSchema } from '../src/deployment.ts'
 import { createCredentialStore } from '../src/infra/credentials.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
 import { xAccountKey, xNewsLiquidKey } from '../src/sources/x.ts'
+import { startRuntime } from './fixtures/host.ts'
 
 type Handler = (req: unknown, res: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
@@ -731,6 +733,63 @@ it('checks repository template references against the configured VM host before 
   expect(await call('PUT', 'settings/source:github', request('sa-tpl-build:v1'))).toMatchObject({ status: 200 })
   expect(await call('PUT', 'settings/source:github', request('sa-repo:0'))).toMatchObject({ status: 200 })
   expect(listTemplates).toHaveBeenCalledTimes(2)
+})
+
+it('writes only the matching GitHub repository policy and exposes the compacted row immediately', async () => {
+  const h = await startRuntime()
+  try {
+    const { settings, store } = h.runtime
+    const baseline = store.settings()
+    const repository = 'Acme/Widgets'
+    const neighbor = { repository: 'acme/other', vmMode: 'shared', template: 'sa-repo:0', autoPreview: 'private' }
+    const github = { ...baseline.sources.github!, config: GithubConfigSchema.parse({ ...baseline.sources.github!.config,
+      repositories: [{ repository }, neighbor], pollSeconds: 90, observeComments: true }) }
+    store.saveSettings({ ...baseline, sources: { ...baseline.sources, github } })
+    const revision = store.blockRevision('source:github')
+    const templates = [{ image: 'sa-repo:0', builtin: true }, { image: 'sa-tpl-build:v1' }]
+    const listTemplates = vi.fn(async () => templates)
+    const call = serve({ store, settings, configured: () => false, vmHost: {
+      configured: () => true, listTemplates, list: async () => [], offer: () => ({ configured: true, versions: [], repos: [], skills: [] }),
+    } })
+    const policy = { repository, vmMode: 'per-ticket', template: 'sa-tpl-build:v1', autoPreview: 'all' }
+    expect(await call('PUT', 'repos/policy', { ...policy, repository: 'acme/WIDGETS', ephemeralMax: 2 }))
+      .toEqual({ status: 200, body: { policy, revision: revision + 1 } })
+    expect((await call('GET', 'vms')).body.repoPolicies).toEqual([policy, neighbor])
+    expect(store.settings().sources.github).toEqual({ ...github, config: { ...github.config, repositories: [policy, neighbor] } })
+
+    const shared = { repository }
+    const sharedInput = { repository, vmMode: 'shared', template: 'sa-repo:0', ephemeralMax: 4 }
+    expect(await call('PUT', 'repos/policy', sharedInput)).toEqual({ status: 200, body: { policy: shared, revision: revision + 2 } })
+    expect(await call('PUT', 'repos/policy', sharedInput)).toEqual({ status: 200, body: { policy: shared, revision: revision + 2 } })
+    expect((await call('GET', 'vms')).body.repoPolicies).toEqual([shared, neighbor])
+
+    expect(await call('PUT', 'repos/policy', { repository: 'acme/untracked' }))
+      .toEqual({ status: 404, body: { error: '仓库 acme/untracked 不在 GitHub 监听列表中' } })
+    expect(await call('PUT', 'repos/policy', { repository, template: 'sa-tpl-missing:v1' })).toEqual({ status: 400,
+      body: { error: '仓库 Acme/Widgets 绑定的模版 sa-tpl-missing:v1 不存在或暂时无法读取' } })
+    expect(await call('PUT', 'repos/policy', { repository, enabled: false })).toMatchObject({ status: 400,
+      body: { issues: [{ message: expect.stringContaining('enabled') }] } })
+    expect(store.blockRevision('source:github')).toBe(revision + 2)
+    expect(store.settings().sources.github).toEqual({ ...github, config: { ...github.config, repositories: [shared, neighbor] } })
+
+    const concurrent = { ...github, config: { ...github.config, repositories: [shared, neighbor], pollSeconds: 120 } }
+    listTemplates.mockImplementationOnce(async () => {
+      await settings.save('source:github', concurrent, revision + 2, 'panel')
+      return templates
+    })
+    expect(await call('PUT', 'repos/policy', policy)).toEqual({ status: 409, body: { error: 'Settings changed. Reload before saving.' } })
+    expect(store.settings().sources.github).toEqual(concurrent)
+    expect(store.blockRevision('source:github')).toBe(revision + 3)
+
+    // Updating one repository must not be blocked when another repository references a template that was removed externally.
+    const brokenNeighbor = { repository: 'acme/other', vmMode: 'per-ticket' as const, template: 'sa-tpl-removed:v1' }
+    const withBrokenNeighbor = { ...github, config: { ...github.config, repositories: [shared, brokenNeighbor] } }
+    store.saveSettings({ ...baseline, sources: { ...baseline.sources, github: withBrokenNeighbor } })
+    const revBeforeUnblock = store.blockRevision('source:github')
+    expect(await call('PUT', 'repos/policy', policy)).toEqual({ status: 200, body: { policy, revision: revBeforeUnblock + 1 } })
+  } finally {
+    await h.stop()
+  }
 })
 
 it('lists accessible GitHub repositories via GET / POST github/repositories with caching, pagination, sorting, and zero secret echo', async () => {

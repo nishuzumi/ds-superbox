@@ -1,6 +1,6 @@
 /** Provisions self-contained ACP VMs in Truebot and manages their registration, skills and model settings. */
 import { createHash, randomBytes } from 'node:crypto'
-import { GITHUB_REPO_SLUG, IMAGE_REF, redactSecrets } from '../deployment.ts'
+import { BASE_VM_TEMPLATE_IMAGE, GITHUB_REPO_SLUG, IMAGE_REF, redactSecrets } from '../deployment.ts'
 import { execFile } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -25,7 +25,7 @@ export const VmHostSchema = z.object({
   /** The bare repositories a VM may be bound to: `<repos>/<name>.git`. */
   repos: abs,
   gateway: z.string().url().default('http://172.30.0.1:3427'),
-  image: z.string().default('sa-repo:0'),
+  image: z.string().default(BASE_VM_TEMPLATE_IMAGE),
   memoryMB: z.number().int().min(512).max(8192).default(4096),
   defaultModel: z.object({ provider: z.string(), model: z.string() }).strict().optional(),
 }).strict()
@@ -167,7 +167,7 @@ export interface VmTemplateSummary {
   allow?: string[]
 }
 
-export const BASE_VM_TEMPLATE: VmTemplateSummary = { image: 'sa-repo:0', builtin: true }
+export const BASE_VM_TEMPLATE: VmTemplateSummary = { image: BASE_VM_TEMPLATE_IMAGE, builtin: true }
 
 export interface VmView {
   id: string; box: string; protected?: boolean; autostart?: boolean; state: string; reachable: boolean; downSince?: string; version?: string; runtime?: string

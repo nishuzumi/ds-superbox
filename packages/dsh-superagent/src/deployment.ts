@@ -43,6 +43,8 @@ export function machineOf(config: DeploymentConfig): Machine {
 
 export const GITHUB_REPO_SLUG = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/
 export const IMAGE_REF = /^[a-z0-9][a-z0-9._/-]{0,80}:[A-Za-z0-9._-]{1,40}$/
+export const BASE_VM_TEMPLATE_IMAGE = 'sa-repo:0'
+export const EPHEMERAL_MAX_DEFAULT = 2
 
 /** Removes credentials from GitHub provisioning messages and template output. */
 export const redactSecrets = (text: string): string => text
@@ -61,13 +63,28 @@ export interface RepoVmPolicy {
   autoPreview?: AutoPreviewMode
 }
 
-const RepoVmPolicySchema = z.strictObject({
+export const RepoVmPolicySchema = z.strictObject({
   repository: z.string().trim().regex(GITHUB_REPO_SLUG, 'owner/name'),
   vmMode: z.enum(['shared', 'per-ticket']).optional(),
   template: z.string().regex(IMAGE_REF, 'Invalid template image reference').optional(),
   ephemeralMax: z.number().int().min(1).max(8).optional(),
   autoPreview: AutoPreviewModeSchema.optional(),
 })
+
+/** Keep repository policies in the same compact form as the GitHub settings panel. */
+export function compactRepoPolicy(row: RepoVmPolicy): RepoVmPolicy {
+  const preview = row.autoPreview ? { autoPreview: row.autoPreview } : {}
+  if (row.vmMode !== 'per-ticket') {
+    return { repository: row.repository, ...(row.template && row.template !== BASE_VM_TEMPLATE_IMAGE ? { template: row.template } : {}), ...preview }
+  }
+  return {
+    repository: row.repository,
+    vmMode: 'per-ticket',
+    template: row.template || BASE_VM_TEMPLATE_IMAGE,
+    ...(row.ephemeralMax !== undefined && row.ephemeralMax !== EPHEMERAL_MAX_DEFAULT ? { ephemeralMax: row.ephemeralMax } : {}),
+    ...preview,
+  }
+}
 
 export const GithubAccountsSchema = z.strictObject({
   repositories: z.array(RepoVmPolicySchema).default([]),

@@ -27,7 +27,8 @@ import { SettingsConflict, type Settings } from './settings.ts'
 import type { Setup } from './setup.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { threadKey, UserError, type Engine, type EngineForPeople, type Ticket, type TicketStage, ticketStage } from '../core/index.ts'
-import { GITHUB_REPO_SLUG, GithubAccountsSchema, githubTokenRefOf, readRepoPolicies, removeGithubTokenCli, type Deployment, type Machine } from '../deployment.ts'
+import { BASE_VM_TEMPLATE_IMAGE, compactRepoPolicy, GITHUB_REPO_SLUG, GithubAccountsSchema, githubTokenRefOf, readRepoPolicies,
+  removeGithubTokenCli, RepoVmPolicySchema, type Deployment, type Machine, type RepoVmPolicy } from '../deployment.ts'
 import { canonicalRepoOf } from '../executor/environments.ts'
 import type { DshExecutor } from '../executor/dsh.ts'
 import { CREDENTIAL_REF_PATTERN, DEFAULT_TELEGRAM_TOKEN_REF, isValidGithubToken, type CredentialStore } from '../infra/credentials.ts'
@@ -931,6 +932,14 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
     const saved = await runtime.settings.save('source:github', { ...github, config: { ...github.config, webhookMode: 'off' } }, revision, 'panel')
     return { stopped: true, revision: saved.revision }
   }
+  const assertRepoPolicyTemplatesExist = async (policies: readonly RepoVmPolicy[]) => {
+    const host = runtime.vmHost
+    if (!host?.configured() || !policies.some(policy => policy.template && policy.template !== BASE_VM_TEMPLATE_IMAGE)) return
+    const templates = await host.listTemplates()
+    const missing = policies.find(policy => policy.template && policy.template !== BASE_VM_TEMPLATE_IMAGE
+      && !templates.some(template => template.image === policy.template))
+    if (missing) throw new RouteError(400, `仓库 ${missing.repository} 绑定的模版 ${missing.template} 不存在或暂时无法读取`)
+  }
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(4 * runtime.machine.promptMaxChars.get() + 4096)
   type GuideSnapshot = Awaited<ReturnType<typeof overviewGuide>>
   let guideCache: { at: number; value: GuideSnapshot } | undefined
@@ -1198,17 +1207,29 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
         // Malformed block bodies are validated by Settings.save along with every other settings block.
         if (candidate.success) {
           const policies = GithubAccountsSchema.shape.repositories.parse(candidate.data.config?.repositories)
-          const host = runtime.vmHost
-          if (host?.configured() && policies.some(policy => policy.template && policy.template !== BASE_VM_TEMPLATE.image)) {
-            const templates = await host.listTemplates()
-            const missing = policies.find(policy => policy.template && !templates.some(template => template.image === policy.template))
-            if (missing) throw new RouteError(400, `仓库 ${missing.repository} 绑定的模版 ${missing.template} 不存在或暂时无法读取`)
-          }
+          await assertRepoPolicyTemplatesExist(policies)
         }
       }
       const saved = await runtime.settings.save(block, request.value, request.revision, 'panel')
       invalidateGuide()
       return saved
+    },
+    'PUT repos/policy': async ({ body }) => {
+      const input = RepoVmPolicySchema.parse(await body(4096))
+      const settings = store.settings()
+      const github = settings.sources.github
+      const revision = store.blockRevision('source:github')
+      const nextRepositories = readRepoPolicies(settings)
+      const repository = input.repository.toLowerCase()
+      const index = nextRepositories.findIndex(policy => policy.repository.toLowerCase() === repository)
+      const existing = nextRepositories[index]
+      if (!github || !existing) throw new RouteError(404, `仓库 ${input.repository} 不在 GitHub 监听列表中`)
+      const policy = compactRepoPolicy({ ...input, repository: existing.repository })
+      await assertRepoPolicyTemplatesExist([policy])
+      nextRepositories[index] = policy
+      const saved = await runtime.settings.save('source:github', { ...github, config: { ...github.config, repositories: nextRepositories } }, revision, 'panel')
+      invalidateGuide()
+      return { policy, revision: saved.revision }
     },
     'GET policy/history': () => policyHistory(store, runtime.sources, policyVersion(store.settings())),
     'POST policy-sync/:id': async ({ params }) => ({ policy: await runtime.settings.sync(params.id) }),

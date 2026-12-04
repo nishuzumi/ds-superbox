@@ -9,13 +9,16 @@ import { Button } from './controls.tsx'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-const LIST_KEYS = ['id', 'chatId']
+const LIST_KEYS = ['id', 'chatId', 'query', 'repository']
+const keyOf = (item: Record<string, unknown>, field: string) =>
+  field === 'repository' ? String(item[field]).trim().toLowerCase() : String(item[field])
 const named = (list: unknown[], field: string) =>
-  list.every(item => isRecord(item) && typeof item[field] === 'string') && new Set(list.map(item => (item as Record<string,
-    unknown>)[field])).size === list.length
+  !(field === 'repository' && list.some(item => isRecord(item) && ('chatId' in item || 'query' in item)))
+  && list.every(item => isRecord(item) && typeof item[field] === 'string')
+  && new Set(list.map(item => keyOf(item as Record<string, unknown>, field))).size === list.length
 /**
  * Three-way merge between `base`, local `mine`, and remote `theirs`.
- * Merges objects by key and arrays of keyed records (`id` or `chatId`) by element: a key or element removed by one side is
+ * Merges objects by key and arrays of keyed records (`id`, `chatId`, `query`, or `repository`) by element: a key or element removed by one side is
  * deleted if the other side left it unchanged; a removal against a modification keeps `mine` and is recorded in `conflicts`.
  */
 export function merge3(base: unknown, mine: unknown, theirs: unknown, conflicts: string[][] = [], path: string[] = []): unknown {
@@ -35,7 +38,7 @@ export function merge3(base: unknown, mine: unknown, theirs: unknown, conflicts:
   return merged
 }
 function mergeList([base, mine, theirs]: unknown[][], field: string, conflicts: string[][], path: string[]): unknown[] {
-  const name = (item: unknown) => String((item as Record<string, unknown>)[field])
+  const name = (item: unknown) => keyOf(item as Record<string, unknown>, field)
   const [before, ours, others] = [base!, mine!, theirs!].map(list => new Map(list.map(item => [name(item), item])))
   const order = theirs!.map(name)
   mine!.forEach((item, index) => {

@@ -6,7 +6,7 @@ import { usePoll, type DroppedReply, type SourceStatusRow, type SourceView } fro
 import { Button, DisclosureRow, Dot, Icon, InfoTip, Input, Modal, Pill, SegmentedControl, Switch, Tag, type DotState, type TagTone } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { sourceMark } from './marks.ts'
-import { usePanel, usePanelData } from './provider.tsx'
+import { usePanel, usePanelData, type VmOpenIntent } from './provider.tsx'
 import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, errorText, healthText, localized, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
@@ -214,11 +214,15 @@ function RepoVmPolicyButton({ row, count, ephemeralCount, disabled, onOpen }: {
   </span>
 }
 
-/** Second-level dialog editing one repository row's VM mode, default template and per-ticket limits; applies to the card's draft. */
-function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
-  row: RepoPolicyRow; count: number; onApply: (next: RepoPolicyRow) => void; onClose: () => void
+/**
+ * Second-level dialog editing one repository row's VM mode, default template and per-ticket limits.
+ * A saved row (`savedRow`) is written straight through `PUT repos/policy`; a row not yet saved applies to the card's draft.
+ */
+function RepoVmPolicyModal({ row, savedRow, count, onApply, onSavedPolicy, onClose, onFilter, onOpenWithCardSave }: {
+  row: RepoPolicyRow; savedRow: RepoPolicyRow | undefined; count: number; onApply: (next: RepoPolicyRow) => void
+  onSavedPolicy: (savedPolicy: RepoPolicyRow) => Promise<void>; onClose: () => void
   onFilter?: ((repository: string) => void) | undefined
-  onBind?: ((next: RepoPolicyRow) => void) | undefined
+  onOpenWithCardSave?: ((next: RepoPolicyRow, intent: VmOpenIntent) => void) | undefined
 }) {
   const { t, call, openVm } = usePanel()
   const [mode, setMode] = useState<'shared' | 'per-ticket'>(row.vmMode ?? 'shared')
@@ -226,6 +230,9 @@ function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
   const [max, setMax] = useState(row.ephemeralMax ?? EPHEMERAL_MAX_DEFAULT)
   const [preview, setPreview] = useState<'' | 'off' | 'private' | 'all'>(row.autoPreview ?? '')
   const [templates, setTemplates] = useState<VmTemplateSummary[]>([{ image: BASE_TEMPLATE, builtin: true }])
+  const [busy, setBusy] = useState(false)
+  const savingRef = useRef(false)
+  const [error, setError] = useState('')
   useEffect(() => {
     let live = true
     call('GET vms', {}).then(page => {
@@ -242,16 +249,67 @@ function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
   const choices = effective && !listed.some(item => item.image === effective) ? [...listed, { image: effective }] : listed
   const next: RepoPolicyRow = { repository: row.repository, vmMode: mode, ...(effective ? { template: effective } : {}),
     ...(mode === 'per-ticket' ? { ephemeralMax: max } : {}), ...(preview ? { autoPreview: preview } : {}) }
-  return <Modal open className="dt-repo-policy-modal" onClose={onClose} title={t('repoVmPolicyModalTitle')} closeLabel={t('close')}
+  const savedNext = savedRow && compactRepoRow({ ...next, repository: savedRow.repository })
+  const policyChanged = Boolean(savedRow && savedNext && JSON.stringify(savedNext) !== JSON.stringify(compactRepoRow(savedRow)))
+  /** Writes the dialog's policy for a saved row; on failure keeps the dialog open with the reason. */
+  const savePolicy = async (body: RepoPolicyRow): Promise<boolean> => {
+    if (savingRef.current) return false
+    savingRef.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const { policy } = await call('PUT repos/policy', { body })
+      await onSavedPolicy(policy)
+      return true
+    } catch (failure) {
+      setError(errorText(failure))
+      return false
+    } finally {
+      savingRef.current = false
+      setBusy(false)
+    }
+  }
+  const openWithPolicy = async (intent: VmOpenIntent) => {
+    if (!openVm || savingRef.current) return
+    if (savedNext) {
+      if (policyChanged && !(await savePolicy(savedNext))) return
+      onClose()
+      openVm(undefined, undefined, intent)
+      return
+    }
+    onClose()
+    if (onOpenWithCardSave) onOpenWithCardSave(next, intent)
+    else {
+      onApply(next)
+      openVm(undefined, undefined, intent)
+    }
+  }
+  const createTemplate = () => openWithPolicy({
+    tab: 'templates',
+    createTemplate: true,
+    bindGithub: savedRow?.repository ?? row.repository,
+    initialImage: effective || BASE_TEMPLATE,
+  })
+  const createSharedVm = () => openWithPolicy({
+    bindGithub: savedRow?.repository ?? row.repository,
+    ...(effective ? { initialImage: effective } : {}),
+  })
+  return <Modal open className="dt-repo-policy-modal" onClose={busy ? () => {} : onClose} title={t('repoVmPolicyModalTitle')} closeLabel={t('close')}
     footer={<>
-      <Button variant="ghost" onClick={onClose}>{t('cancel')}</Button>
-      <Button variant="primary" data-repo-policy-apply="" onClick={() => onApply(next)}>{t('repoVmApply')}</Button>
+      <Button variant="ghost" disabled={busy} onClick={onClose}>{t('cancel')}</Button>
+      {savedNext
+        ? <Button variant="primary" data-repo-policy-save="" disabled={busy}
+          onClick={() => { void savePolicy(savedNext).then(ok => { if (ok) onClose() }) }}>{t('repoVmSave')}</Button>
+        : <Button variant="primary" data-repo-policy-apply="" onClick={() => onApply(next)}>{t('repoVmApply')}</Button>}
     </>}>
     <div className="dt-repo-policy">
-      <span className="dt-mono dt-repo-policy-name">{row.repository}</span>
+      <div className="dt-field">
+        <span className="dt-mono dt-repo-policy-name">{row.repository}</span>
+        {!savedRow && <small data-repo-policy-draft-hint="">{t('repoVmDraftHint')}</small>}
+      </div>
       <div className="dt-field">
         <span className="dt-field-head">{t('repoVmModeLabel')}</span>
-        <SegmentedControl className="dt-repo-policy-mode" label={t('repoVmModeLabel')} value={mode} onChange={setMode} options={[
+        <SegmentedControl className="dt-repo-policy-mode" label={t('repoVmModeLabel')} value={mode} disabled={busy} onChange={setMode} options={[
           { value: 'shared', label: t('repoVmModeShared'), title: t('repoVmModeSharedHint') },
           { value: 'per-ticket', label: t('repoVmModePerTicket'), title: t('repoVmModePerTicketHint') },
         ]} />
@@ -260,13 +318,11 @@ function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
       <div className="dt-field">
         <span className="dt-subhead">
           <label htmlFor="dt-repo-policy-template" className="dt-field-head">{t('repoVmTemplateLabel')}</label>
-          {openVm && <button type="button" className="dt-repo-policy-link" data-repo-policy-create-template=""
-            onClick={() => {
-              onClose()
-              openVm(undefined, undefined, { tab: 'templates', createTemplate: true, bindGithub: row.repository, initialImage: effective || BASE_TEMPLATE })
-            }}>{t('repoVmTemplateCreate')}</button>}
+          {openVm && <button type="button" className="dt-repo-policy-link" data-repo-policy-create-template="" disabled={busy}
+            onClick={() => { void createTemplate() }}>
+            {t(policyChanged && mode === 'per-ticket' ? 'repoVmTemplateCreateSave' : 'repoVmTemplateCreate')}</button>}
         </span>
-        <select id="dt-repo-policy-template" className="dt-select dt-mono" value={effective} data-repo-policy-template=""
+        <select id="dt-repo-policy-template" className="dt-select dt-mono" value={effective} disabled={busy} data-repo-policy-template=""
           onChange={event => setTemplate(event.target.value)}>
           {mode === 'shared' && <option value="">{t('repoVmTemplateNone')}</option>}
           {choices.map(item => <option key={item.image} value={item.image}>{item.image}</option>)}
@@ -275,7 +331,7 @@ function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
       <div className="dt-field">
         <span className="dt-subhead">
           <span className="dt-field-head">{t('repoVmTemplateAllow')}</span>
-          {openVm && <button type="button" className="dt-repo-policy-link"
+          {openVm && <button type="button" className="dt-repo-policy-link" disabled={busy}
             onClick={() => { onClose(); openVm(undefined, undefined, { tab: 'templates' }) }}>{t('repoVmTemplateEdit')}</button>}
         </span>
         <span className="dt-repo-policy-tags">
@@ -284,36 +340,41 @@ function RepoVmPolicyModal({ row, count, onApply, onClose, onFilter, onBind }: {
       </div>
       {mode === 'per-ticket' ? <label className="dt-field">
         <span className="dt-field-head">{t('repoVmEphemeralMax')}</span>
-        <Input type="number" min={1} max={8} step={1} required value={max} data-repo-policy-max=""
+        <Input type="number" min={1} max={8} step={1} required value={max} disabled={busy} data-repo-policy-max=""
           onChange={event => setMax(Math.min(8, Math.max(1, Math.round(Number(event.target.value)) || 1)))} />
         <small>{t('repoVmEphemeralMaxHint')}</small>
-      </label> : (onFilter || onBind) && <div className="dt-row-buttons">
-        {count > 0 && onFilter && <Button variant="outline" size="sm" onClick={() => { onClose(); onFilter(row.repository) }}>
+      </label> : (onFilter || openVm) && <div className="dt-row-buttons">
+        {count > 0 && onFilter && <Button variant="outline" size="sm" disabled={busy} onClick={() => { onClose(); onFilter(row.repository) }}>
           {t('repoVmViewShared', { count })}</Button>}
-        {onBind && <Button variant="outline" size="sm" onClick={() => { onClose(); onBind(next) }}>
+        {openVm && <Button variant="outline" size="sm" disabled={busy} onClick={() => { void createSharedVm() }}>
           {t('repoVmCreateShared')}</Button>}
       </div>}
       <div className="dt-field">
         <span className="dt-field-head">{t('autoPreview')}</span>
-        <SegmentedControl className="dt-repo-policy-mode" label={t('autoPreview')} value={preview} onChange={setPreview} options={[
+        <SegmentedControl className="dt-repo-policy-mode" label={t('autoPreview')} value={preview} disabled={busy} onChange={setPreview} options={[
           { value: '', label: t('repoAutoPreview_inherit'), title: t('repoAutoPreviewHint_inherit') },
           ...(['off', 'private', 'all'] as const).map(mode => ({ value: mode, label: t(`autoPreview_${mode}`), title: t(`autoPreviewTitle_${mode}`) })),
         ]} />
         <small>{preview ? t(`autoPreviewTitle_${preview}`) : t('repoAutoPreviewHint_inherit')}</small>
       </div>
+      {error && <p className="dt-error" role="alert" data-repo-policy-error="">{error}</p>}
     </div>
   </Modal>
 }
 
-function GithubRepositoriesField({ config, vmCounts, ephemeralCounts, disabled, tokenDraft, token, onChangeRows, onBindRepo, onFilterRepo }: {
+function GithubRepositoriesField({ config, savedConfig, vmCounts, ephemeralCounts, disabled, tokenDraft, token, onChangeRows, onSavedPolicy,
+  onOpenWithCardSave, onFilterRepo }: {
   config: Record<string, unknown>
+  /** Last saved config: rows found here are policy-saved directly instead of through the card draft. */
+  savedConfig: Record<string, unknown>
   vmCounts: Readonly<Record<string, number>>
   ephemeralCounts: Readonly<Record<string, number>>
   disabled: boolean
   tokenDraft: string
   token: TokenSource
   onChangeRows: (nextRows: RepoPolicyRow[]) => void
-  onBindRepo?: ((rows: RepoPolicyRow[], next: RepoPolicyRow) => void) | undefined
+  onSavedPolicy: (index: number, savedPolicy: RepoPolicyRow) => Promise<void>
+  onOpenWithCardSave?: ((rows: RepoPolicyRow[], intent: VmOpenIntent) => void) | undefined
   onFilterRepo?: ((repository: string) => void) | undefined
 }) {
   const { t, call } = usePanel()
@@ -514,9 +575,13 @@ function GithubRepositoriesField({ config, vmCounts, ephemeralCounts, disabled, 
         </ul>
       : <span className="dt-hint">{t('githubWatchedReposEmpty')}</span>}
     {policyIndex !== null && policies[policyIndex] && <RepoVmPolicyModal row={policies[policyIndex]}
+      savedRow={readGithubRepoRows(savedConfig).find(saved =>
+        saved.repository.trim().toLowerCase() === policies[policyIndex]!.repository.trim().toLowerCase())}
       count={vmCounts[policies[policyIndex].repository.trim().toLowerCase()] ?? 0}
       onClose={() => setPolicyIndex(null)} onFilter={onFilterRepo}
-      onBind={onBindRepo && (next => onBindRepo(policies.map((row, pos) => pos === policyIndex ? next : row), next))}
+      onSavedPolicy={savedPolicy => onSavedPolicy(policyIndex, savedPolicy)}
+      onOpenWithCardSave={onOpenWithCardSave && ((next, intent) =>
+        onOpenWithCardSave(policies.map((row, pos) => pos === policyIndex ? next : row), intent))}
       onApply={next => { onChangeRows(policies.map((row, pos) => pos === policyIndex ? next : row)); setPolicyIndex(null) }} />}
   </div>
 }
@@ -950,21 +1015,21 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
     await performSave()
   }
 
-  // Binding writes the dialog's row into the draft first; the save runs after the re-render so it submits that snapshot.
-  const [pendingBind, setPendingBind] = useState<RepoPolicyRow | null>(null)
-  const handleBindRepo = (rows: RepoPolicyRow[], next: RepoPolicyRow) => {
+  // Unsaved-row jumps write the dialog's row into the draft first; the save runs after the re-render so it submits that snapshot.
+  const [pendingVmOpen, setPendingVmOpen] = useState<VmOpenIntent | null>(null)
+  const handleOpenVmAfterSave = (rows: RepoPolicyRow[], intent: VmOpenIntent) => {
     if (!openVm || cardBusy) return
     draft.edit({ ...value, config: { ...value.config, repositories: rows.map(compactRepoRow) } })
-    setPendingBind(next)
+    setPendingVmOpen(intent)
   }
   useEffect(() => {
-    if (!pendingBind || !openVm) return
-    setPendingBind(null)
+    if (!pendingVmOpen || !openVm) return
+    setPendingVmOpen(null)
     void (async () => {
       if (cardDirty && !(await performSave())) return
-      openVm(undefined, undefined, { bindGithub: pendingBind.repository, ...(pendingBind.template ? { initialImage: pendingBind.template } : {}) })
+      openVm(undefined, undefined, pendingVmOpen)
     })()
-  }, [pendingBind]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pendingVmOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleDiscard = () => {
     setTokenDraft('')
@@ -1009,6 +1074,7 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
       />}
       {isGithub && <GithubRepositoriesField
         config={value.config}
+        savedConfig={saved.config}
         vmCounts={githubExtras?.vmCounts ?? {}}
         ephemeralCounts={githubExtras?.ephemeralCounts ?? {}}
         disabled={cardBusy}
@@ -1018,8 +1084,18 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
           ...value,
           config: { ...value.config, repositories: nextRows.map(compactRepoRow) },
         })}
+        onSavedPolicy={async (index, savedPolicy) => {
+          if (draft.dirty) {
+            const rows = readGithubRepoRows(value.config)
+            if (rows[index]) {
+              draft.edit({ ...value, config: { ...value.config, repositories: rows.map((item, pos) => pos === index ? savedPolicy : compactRepoRow(item)) } })
+            }
+          }
+          await Promise.all([reload().catch(() => {}), reloadPanel().catch(() => {})])
+          notify(t('saved'))
+        }}
         {...(openVm ? {
-          onBindRepo: handleBindRepo,
+          onOpenWithCardSave: handleOpenVmAfterSave,
           onFilterRepo: repo => { openVm(undefined, undefined, { filterRepo: repo }) },
         } : {})}
       />}

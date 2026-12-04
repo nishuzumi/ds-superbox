@@ -11,7 +11,7 @@ import type { Environment } from '../policy.ts'
 import { isActiveSpeculative, key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, Engine, EngineForExecutor, EngineForPeople, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketDeletion, TicketInput, Trigger }
   from '../core/index.ts'
-import { readRepoPolicies, repoPolicyFor, type Machine } from '../deployment.ts'
+import { BASE_VM_TEMPLATE_IMAGE, EPHEMERAL_MAX_DEFAULT, readRepoPolicies, repoPolicyFor, type Machine } from '../deployment.ts'
 import { runAsWorker, verifyDirectory } from '../infra/environment.ts'
 import type { Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
@@ -314,7 +314,7 @@ export class DshExecutor implements Executor {
     const active = this.host.store.settings().executor.environments ?? []
     const occupied = active.filter(env => env.ephemeral?.repository.toLowerCase() === key)
     const creating = [...this.creatingEphemerals].filter(([id, repo]) => repo === key && !occupied.some(env => env.ephemeral?.ticketId === id))
-    const cap = policy?.ephemeralMax ?? 2
+    const cap = policy?.ephemeralMax ?? EPHEMERAL_MAX_DEFAULT
     if (occupied.length + creating.length >= cap) {
       const victim = !isActiveSpeculative(ticket) && this.host.store.tickets.open().find(item => isActiveSpeculative(item)
         && item.execution?.ephemeral?.repository.toLowerCase() === key && (occupied.some(env => env.ephemeral?.ticketId === item.id) || creating.some(([id]) => id === item.id)))
@@ -360,7 +360,7 @@ export class DshExecutor implements Executor {
       const implicit = !target && policies.length === 1 && !environments.some(env => !env.ephemeral) ? policies[0] : undefined
       const policy = policies.find(policy => policy.repository.toLowerCase() === target) ?? (short.length === 1 ? short[0] : implicit)
       if (policy?.vmMode === 'per-ticket') {
-        const { repository, template = 'sa-repo:0' } = policy
+        const { repository, template = BASE_VM_TEMPLATE_IMAGE } = policy
         return { ...ticket, execution: { ...execution, directory: posix.join('/home/ubuntu/workspace', execution.name), repository, ephemeral: { repository, template } } }
       }
     }

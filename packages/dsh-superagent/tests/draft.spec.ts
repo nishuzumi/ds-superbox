@@ -38,6 +38,26 @@ it('merges lists of named elements element by element, in their order, with what
     .toEqual({ value: chats('all', 'all'), conflicts: [['oc_1', 'listen']] })
 })
 
+it('merges GitHub repository rows by repository, keeping a remote policy save and a local draft row', () => {
+  const base = { repositories: [{ repository: 'org/a' }, { repository: 'org/b' }] }
+  const theirs = { repositories: [{ repository: 'org/a' }, { repository: 'org/b', vmMode: 'per-ticket', template: 'sa-tpl-foo:v1' }] }
+  // Mine adds an empty row being typed.
+  expect(merged(base, { repositories: [...base.repositories, { repository: '' }] }, theirs))
+    .toEqual({ value: { repositories: [...theirs.repositories, { repository: '' }] }, conflicts: [] })
+  // Mine changes the other row.
+  expect(merged(base, { repositories: [{ repository: 'org/a', autoPreview: 'all' }, { repository: 'org/b' }] }, theirs))
+    .toEqual({ value: { repositories: [{ repository: 'org/a', autoPreview: 'all' }, theirs.repositories[1]] }, conflicts: [] })
+  // Case-insensitive repository key matching keeps remote policy edits without false removal conflicts.
+  expect(merged(base, { repositories: [{ repository: 'org/a' }, { repository: 'Org/B' }] }, theirs))
+    .toEqual({ value: { repositories: [{ repository: 'org/a' }, { repository: 'Org/B', vmMode: 'per-ticket', template: 'sa-tpl-foo:v1' }] }, conflicts: [] })
+  // X queries key by `query`, not the foreign-key `repository`, so two different queries targeting the same repository never collide.
+  const qBase = [{ query: 'from:a', repository: 'org/a' }]
+  const qMine = [...qBase, { query: 'from:b', repository: 'org/b' }]
+  const qTheirs = [...qBase, { query: 'from:c', repository: 'org/b' }]
+  expect(merged({ queries: qBase }, { queries: qMine }, { queries: qTheirs }))
+    .toEqual({ value: { queries: [...qBase, { query: 'from:b', repository: 'org/b' }, { query: 'from:c', repository: 'org/b' }] }, conflicts: [] })
+})
+
 it('merges a list without names as a whole', () => {
   expect(merged(['a'], ['a', 'b'], ['c'])).toEqual({ value: ['a', 'b'], conflicts: [[]] })
   expect(merged(['a'], ['a'], ['c'])).toEqual({ value: ['c'], conflicts: [] })

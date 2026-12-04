@@ -117,6 +117,9 @@
 .tb-field .dt-input { display: flex; width: 100%; }
 .tb-err { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: 8px; padding: 8px 12px; font-size: 13px; margin: 0; white-space: pre-wrap; }
 .tb-ok { color: var(--dsw-alias-state-success-primary); font-size: 12px; margin: 0; }
+.tb-commit-notice { display: flex; align-items: center; gap: 12px; min-height: 40px; box-sizing: border-box; padding: 4px 8px 4px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); color: var(--dsw-alias-state-success-primary); font-size: 13px; line-height: 20px; }
+.tb-commit-notice[data-tone='error'] { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); color: var(--dsw-alias-state-error-primary); }
+.tb-commit-notice-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .tb-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 20px 16px; text-align: center; }
 .tb-empty-title { margin: 0; font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
 .tb-empty-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); max-width: 440px; text-wrap: pretty; }

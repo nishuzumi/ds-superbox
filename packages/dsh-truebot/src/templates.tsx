@@ -30,6 +30,60 @@ export interface RepoPolicyRow {
   vmMode?: 'shared' | 'per-ticket'
   template?: string
   ephemeralMax?: number
+  autoPreview?: 'off' | 'private' | 'all'
+}
+
+/** What committing a build session does after the image is saved. */
+export type CommitAction = 'commit-only' | 'bind-per-ticket' | 'bind-shared-vm'
+
+/** The commit dialog's primary action for the session repository's saved policy (`undefined` when not watched). */
+export function primaryCommitAction(policy: RepoPolicyRow | undefined): CommitAction {
+  if (!policy) return 'commit-only'
+  return policy.vmMode === 'per-ticket' ? 'bind-per-ticket' : 'bind-shared-vm'
+}
+
+/** Catalog badge for the repositories binding one template: label by VM mode, tooltip one line per repository. */
+export function boundRepoBadge(rows: readonly RepoPolicyRow[]): { label: string; title: string } {
+  const perTicket = rows.filter(row => row.vmMode === 'per-ticket').length
+  const label = perTicket === rows.length ? `临时 VM · ${rows.length} 仓`
+    : perTicket === 0 ? `默认模版 · ${rows.length} 仓`
+    : `绑定 ${rows.length} 仓`
+  const title = rows.map(row => `${row.repository} · ${row.vmMode === 'per-ticket' ? '临时 VM' : '长驻默认'}`).join('\n')
+  return { label, title }
+}
+
+/** Post-commit binding runner: never throws back into the closed commit dialog once the image is saved. */
+export async function finishTemplateCommit(args: {
+  committedImage: string
+  action: CommitAction
+  repoPolicy: RepoPolicyRow | undefined
+  superagentCall: (method: string, path: string, body?: unknown) => Promise<any>
+  reload: () => Promise<void>
+  onCreateVmWithTemplate: (image: string, targetGithub?: string) => void
+}): Promise<{ tone: 'success' | 'error'; text: string } | null> {
+  const { committedImage, action, repoPolicy, superagentCall, reload, onCreateVmWithTemplate } = args
+  if (action === 'commit-only' || !repoPolicy) {
+    await reload()
+    return null
+  }
+  let bindError = ''
+  try {
+    await superagentCall('PUT', 'repos/policy', { ...repoPolicy, template: committedImage })
+  } catch (e) {
+    bindError = e instanceof Error ? e.message : String(e)
+  }
+  await reload()
+  if (bindError) {
+    return {
+      tone: 'error',
+      text: `模版 ${committedImage} 已保存，但自动绑定仓库 ${repoPolicy.repository} 失败：${bindError}。可前往 Superagent › 来源 › GitHub 手动绑定。`,
+    }
+  }
+  if (action === 'bind-per-ticket') {
+    return { tone: 'success', text: `已固化 ${committedImage} 并绑定为 ${repoPolicy.repository} 的每工单临时 VM 模版` }
+  }
+  onCreateVmWithTemplate(committedImage, repoPolicy.repository)
+  return null
 }
 
 export interface TemplateCommandRun {
@@ -777,9 +831,16 @@ interface CreateAdviceState extends CreateRuleDraft {
   editing: boolean
 }
 
+const COMMIT_PRIMARY_LABEL: Record<CommitAction, string> = {
+  'commit-only': '固化镜像并加入模版库',
+  'bind-per-ticket': '固化并设为本仓临时 VM 模版',
+  'bind-shared-vm': '固化、设为默认模版并去建长驻 VM →',
+}
+
 function CommitTemplateModal({
   session,
   policy,
+  repoPolicies,
   superagentCall,
   apiCall,
   onReload,
@@ -788,12 +849,25 @@ function CommitTemplateModal({
 }: {
   session: TemplateBuildSession
   policy: RulePolicy | undefined
+  /** Saved policies from `GET /orchestrator/api/vms`; latched once loaded so background reloads cannot swap the footer mid-commit. */
+  repoPolicies: RepoPolicyRow[] | undefined
   superagentCall: (method: string, path: string, body?: unknown) => Promise<any>
   apiCall: (method: string, path: string, body?: unknown) => Promise<any>
   onReload: () => Promise<void>
   onClose: () => void
-  onCommitted: (template: TemplateItem, bindAfterCommit: boolean) => Promise<void>
+  onCommitted: (template: TemplateItem, action: CommitAction, repoPolicy: RepoPolicyRow | undefined) => Promise<void>
 }) {
+  const matchRepoPolicy = (list: RepoPolicyRow[] | undefined) =>
+    session.github ? list?.find(row => row.repository.toLowerCase() === session.github!.toLowerCase()) : undefined
+  const policyLatchedRef = useRef(repoPolicies !== undefined)
+  const [bindPolicy, setBindPolicy] = useState<RepoPolicyRow | undefined>(() => matchRepoPolicy(repoPolicies))
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (policyLatchedRef.current || repoPolicies === undefined || busy) return
+    policyLatchedRef.current = true
+    setBindPolicy(matchRepoPolicy(repoPolicies))
+  }, [repoPolicies, busy, session.github])
+  const primaryAction = primaryCommitAction(bindPolicy)
   const [name, setName] = useState(() =>
     sanitizeTemplateSlug(session.suggestedName || (session.github ? suggestTemplateSlugFromRepo(session.github) : '')),
   )
@@ -845,7 +919,6 @@ function CommitTemplateModal({
     reuseChecked || createChecked
       ? `固化时将${[reuseChecked ? `复用 ${reuseChecked} 条已有规则` : '', createChecked ? `自动新建 ${createChecked} 条域名规则` : ''].filter(Boolean).join(' + ')}`
       : '未启用建议的运行态网络规则'
-  const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
   const cleanSlug = sanitizeTemplateSlug(name)
@@ -859,7 +932,7 @@ function CommitTemplateModal({
     }
   }
 
-  const submit = async (bindAfterCommit: boolean) => {
+  const submit = async (action: CommitAction) => {
     setErr('')
     if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(cleanSlug)) {
       setErr('模版名称须由小写字母、数字或连字符组成（1–31 位，无需手写 sa-tpl- 前缀）')
@@ -916,7 +989,7 @@ function CommitTemplateModal({
         destroyBox: true,
       })
       const committed = (res?.template ?? res) as TemplateItem
-      await onCommitted(committed, bindAfterCommit)
+      await onCommitted(committed, action, bindPolicy)
       onClose()
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
@@ -936,20 +1009,15 @@ function CommitTemplateModal({
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-          {session.github ? (
-            <>
-              <Button variant="outline" disabled={busy} onClick={() => { void submit(false) }} data-truebot-commit-only="">
-                仅保存到模版库
-              </Button>
-              <Button variant="primary" disabled={busy} onClick={() => { void submit(true) }} data-truebot-confirm-commit="">
-                {busy ? '正在清理并固化镜像…' : '固化保存并去绑定该仓库 VM →'}
-              </Button>
-            </>
-          ) : (
-            <Button variant="primary" disabled={busy} onClick={() => { void submit(false) }} data-truebot-confirm-commit="">
-              {busy ? '正在清理并固化镜像…' : '固化镜像并加入模版库'}
+          {primaryAction !== 'commit-only' && (
+            <Button variant="outline" disabled={busy} onClick={() => { void submit('commit-only') }} data-truebot-commit-only="">
+              仅保存到模版库
             </Button>
           )}
+          <Button variant="primary" disabled={busy} onClick={() => { void submit(primaryAction) }} data-truebot-confirm-commit=""
+            data-truebot-commit-action={primaryAction}>
+            {busy ? '正在清理并固化镜像…' : COMMIT_PRIMARY_LABEL[primaryAction]}
+          </Button>
         </>
       }
     >
@@ -1159,14 +1227,15 @@ export function TemplatesTab({
   renderNativeConversation?: (dshSessionId: string) => ReactNode
 }) {
   const templates = useMemo(() => ensureBaseTemplateList(rawTemplates), [rawTemplates])
-  /** Template image → repositories that bind it as their default. */
+  /** Template image → repository policies that bind it as their default. */
   const boundRepos = useMemo(() => {
-    const map = new Map<string, string[]>()
+    const map = new Map<string, RepoPolicyRow[]>()
     for (const row of repoPolicies ?? []) {
-      if (row.template) map.set(row.template, [...(map.get(row.template) ?? []), row.repository])
+      if (row.template) map.set(row.template, [...(map.get(row.template) ?? []), row])
     }
     return map
   }, [repoPolicies])
+  const [commitNotice, setCommitNotice] = useState<{ tone: 'error' | 'success'; text: string } | null>(null)
   const [sessions, setSessions] = useState<TemplateBuildSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string>()
   const [loadingSessions, setLoadingSessions] = useState(true)
@@ -1305,6 +1374,13 @@ export function TemplatesTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }} data-truebot-templates="">
+      {commitNotice && (
+        <div className="tb-commit-notice" data-tone={commitNotice.tone} role={commitNotice.tone === 'error' ? 'alert' : 'status'}
+          data-truebot-commit-notice={commitNotice.tone}>
+          <span className="tb-commit-notice-text">{commitNotice.text}</span>
+          <Button variant="ghost" size="sm" onClick={() => setCommitNotice(null)}>关闭</Button>
+        </div>
+      )}
       {/* 1. Saved Templates Catalog */}
       <div className="tb-card tb-card-flush" data-truebot-templates-catalog="">
         <div className="tb-card-bar">
@@ -1347,11 +1423,10 @@ export function TemplatesTab({
                       {tpl.builtin ? <Tag tone="info">官方底座</Tag> : <Tag tone="success">自建模版</Tag>}
                       {tpl.docker && <Tag tone="outline">Docker</Tag>}
                       <span className="tb-mono tb-muted">· 底座 {tpl.baseImage || '—'}</span>
-                      {(boundRepos.get(tpl.image)?.length ?? 0) > 0 && (
-                        <Tag tone="info" title={`绑定仓库：${boundRepos.get(tpl.image)!.join(', ')}`}>
-                          绑定 {boundRepos.get(tpl.image)!.length} 仓
-                        </Tag>
-                      )}
+                      {(boundRepos.get(tpl.image)?.length ?? 0) > 0 && (() => {
+                        const badge = boundRepoBadge(boundRepos.get(tpl.image)!)
+                        return <Tag tone="info" title={badge.title}>{badge.label}</Tag>
+                      })()}
                     </div>
                   </td>
                   <td className="tb-cell-wrap">
@@ -1627,16 +1702,22 @@ export function TemplatesTab({
           key={commitSession.id}
           session={commitSession}
           policy={policy}
+          repoPolicies={repoPolicies}
           superagentCall={superagentCall}
           apiCall={apiCall}
           onReload={onReload}
           onClose={() => setCommitSessionId(null)}
-          onCommitted={async (committedTpl, bindAfterCommit) => {
-            const targetRepo = commitSession.github
-            await Promise.all([onReload(), loadSessions()])
-            if (bindAfterCommit && targetRepo) {
-              onCreateVmWithTemplate(committedTpl.image, targetRepo)
-            }
+          onCommitted={async (committedTpl, action, repoPolicy) => {
+            setCommitNotice(null)
+            const notice = await finishTemplateCommit({
+              committedImage: committedTpl.image,
+              action,
+              repoPolicy,
+              superagentCall,
+              reload: async () => { await Promise.all([onReload(), loadSessions()]) },
+              onCreateVmWithTemplate,
+            })
+            if (notice) setCommitNotice(notice)
           }}
         />
       )}
@@ -1727,7 +1808,7 @@ export function TemplatesTab({
         >
           {(boundRepos.get(deleteTemplateTarget.image)?.length ?? 0) > 0 && (
             <p className="tb-err" role="status">
-              该模版正被仓库 {boundRepos.get(deleteTemplateTarget.image)!.join(', ')} 绑定为默认模版，删除会被拒绝；请先在 Superagent › 设置 › 来源 › GitHub 中改绑。
+              该模版正被仓库 {boundRepos.get(deleteTemplateTarget.image)!.map(row => row.repository).join(', ')} 绑定为默认模版，删除会被拒绝；请先在 Superagent › 来源 › GitHub 中改绑。
             </p>
           )}
           {modalErr && <p className="tb-err" role="alert">{modalErr}</p>}

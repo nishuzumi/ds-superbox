@@ -13,7 +13,8 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   ThreadRow, TicketPageView,
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
-import { GITHUB_REPO_SLUG, SETUP_FIELDS } from '../../src/deployment.ts'
+import { BASE_VM_TEMPLATE_IMAGE, compactRepoPolicy, GITHUB_REPO_SLUG, GithubConfigSchema, readRepoPolicies,
+  RepoVmPolicySchema, SETUP_FIELDS } from '../../src/deployment.ts'
 import type { CredentialSource } from '../../src/infra/credentials.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
@@ -378,7 +379,7 @@ function initial(): PanelServer {
 }
 
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
-class Refusal { constructor(readonly status: 400 | 403 | 404 | 409 | 429 | 500, readonly body: Record<string, unknown>) {} }
+class Refusal { constructor(readonly status: 400 | 403 | 404 | 409 | 429 | 500 | 502, readonly body: Record<string, unknown>) {} }
 const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
 interface GithubCredentialApi {
   'GET credentials/github': { response: { ref: string; configured: boolean; source?: 'file' | 'env' | 'project-env' | 'user-env'; writable: boolean } }
@@ -729,6 +730,34 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
     server.revisions[block] = (server.revisions[block] ?? 0) + 1
     return { restarting, revision: server.revisions[block] }
   } },
+  'PUT repos/policy': { body: true, answer: ({ body }) => {
+    const parsed = RepoVmPolicySchema.safeParse(body)
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message }))
+      return refuse(400, `Invalid settings: ${issues.map(issue => issue.path).join(', ')}`, { issues })
+    }
+    const github = server.settings.sources.github
+    const repositories = readRepoPolicies(server.settings)
+    const repository = parsed.data.repository.toLowerCase()
+    const index = repositories.findIndex(policy => policy.repository.toLowerCase() === repository)
+    const existing = repositories[index]
+    if (!github || !existing) return refuse(404, `仓库 ${parsed.data.repository} 不在 GitHub 监听列表中`)
+    const policy = compactRepoPolicy({ ...parsed.data, repository: existing.repository })
+    const page = server.vmsPage
+    if (page?.configured && policy.template && policy.template !== BASE_VM_TEMPLATE_IMAGE
+      && !page.templates.some(template => template.image === policy.template)) {
+      return refuse(400, `仓库 ${policy.repository} 绑定的模版 ${policy.template} 不存在或暂时无法读取`)
+    }
+    repositories[index] = policy
+    const block = 'source:github'
+    const revision = server.revisions[block] ?? 0
+    const config = GithubConfigSchema.parse({ ...github.config, repositories })
+    if (JSON.stringify(config) === JSON.stringify(github.config)) return { policy, revision }
+    server.settings.sources.github = { ...github, config }
+    if (page) server.vmsPage = { ...page, repoPolicies: repositories }
+    server.revisions[block] = revision + 1
+    return { policy, revision: revision + 1 }
+  } },
   'GET policy/history': { answer: () => server.history },
   'POST policy-sync/:id': { answer: ({ params }) => ({ policy: server.settings.policy.sources[params.id] }) },
   'POST setup/check': { answer: () => ({ restarting: true }) },
@@ -992,7 +1021,8 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
     server.agents = server.agents.map(a => a.id === params.id ? { ...a, memoryCount: mem.entries.length } : a)
     return { undone: body.journalId, journalId: `undo-${body.journalId}`, agentId: params.id }
   } },
-  'GET vms': { answer: () => server.vmsPage ?? { configured: false, versions: [], repos: [], githubRepos: [], skills: [], vms: [], repoPolicies: [], templates: [{ image: 'sa-repo:0', builtin: true }] } },
+  'GET vms': { answer: () => server.vmsPage ?? { configured: false, versions: [], repos: [], githubRepos: [], skills: [], vms: [],
+    repoPolicies: readRepoPolicies(server.settings), templates: [{ image: BASE_VM_TEMPLATE_IMAGE, builtin: true }] } },
   'POST vms/sync-config': { answer: () => ({ routesUpdated: [], secretsUpdated: [], skippedProviders: [], vms: [] }) },
   'POST vms': { body: true, answer: () => ({ id: 'vm1', port: 3105, version: null, steps: [] }) },
   'POST vms/:id/bind': { body: true, answer: ({ params, body }) => ({ id: params.id, github: body.github || null, repository: 'demo' }) },

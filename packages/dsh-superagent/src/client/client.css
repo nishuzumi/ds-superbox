@@ -154,6 +154,7 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-repo-policy { display: flex; flex-direction: column; gap: 16px; padding-bottom: 2px; }
 .dt-repo-policy-name { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .dt-repo-policy-link { margin-left: auto; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-brand-text); cursor: pointer; white-space: nowrap; }
+.dt-repo-policy-link:disabled { cursor: not-allowed; opacity: 0.4; }
 .dt-repo-policy-tags { display: flex; flex-wrap: wrap; gap: 4px; min-height: 19px; }
 .dt-segmented.dt-repo-policy-mode { max-width: none; }
 .dt-repo-policy-mode .dt-segment { padding: 0 10px; }

@@ -267,6 +267,7 @@ export interface Api {
   'POST executor/pause': { body: { paused: boolean }; response: { paused: boolean } }
   /** `executor` settings include the defaulted `autoPreview` mode. `source:github` repository rows can override it. */
   'PUT settings/:block': { body: { value: unknown; revision: number }; response: { revision: number; restarting: boolean } }
+  'PUT repos/policy': { body: RepoVmPolicy; response: { policy: RepoVmPolicy; revision: number } }
   'GET policy/history': { response: HistoryView }
   'POST policy-sync/:id': { response: { policy: unknown } }
   'POST setup/check': { response: { restarting: true } }
