@@ -27,6 +27,7 @@ export function health(state: Health['state'], code: HealthCode, values: Record<
 
 export interface SourcePollStream {
   stream: 'mentions' | 'queries'
+  provider?: 'cookie' | 'newsliquid'
   label: string
   ok: boolean
   fetched: number
@@ -45,6 +46,33 @@ export interface SourcePollRun {
   error?: string
 }
 export const sourcePollRunsKey = family<SourcePollRun[]>('source-poll-runs:')
+
+export type SourceRequestCapability = 'mentions' | 'search' | 'thread' | 'reply' | 'identity'
+export interface SourceRequestOutcome {
+  fetched?: number
+  accepted?: number
+  excluded?: { seen: number; self: number; blocked: number; filtered: number }
+  sentUrl?: string
+}
+export interface SourceRequestLog {
+  id: string
+  at: string
+  capability: SourceRequestCapability
+  provider: 'cookie' | 'newsliquid'
+  ok: boolean
+  transport: 'http' | 'cli'
+  method: string
+  target: string
+  argSummary?: string
+  statusCode?: number
+  exitCode?: number
+  durationMs: number
+  outcome?: SourceRequestOutcome
+  request: Record<string, unknown>
+  response?: unknown
+  error?: string
+}
+export const sourceRequestLogsKey = family<SourceRequestLog[]>('source-request-logs:')
 
 export interface SourceHost {
   readonly sources: SourceRegistry

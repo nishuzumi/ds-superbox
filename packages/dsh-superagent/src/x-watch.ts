@@ -6,7 +6,7 @@ import { XCliError } from './sources/x-cli.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
-import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xReplies, type XConfig, type XReplies } from './sources/x.ts'
+import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xProviders, xReplies, type XConfig, type XReplies } from './sources/x.ts'
 
 const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[]; newsliquid?: { ref: string; baseUrl: string } }[]>('x-thread-context')
 
@@ -24,6 +24,14 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
           { value: 'cookie', label: { zh: 'Cookie', en: 'Cookies' } },
           { value: 'newsliquid', label: { zh: 'NewsLiquid', en: 'NewsLiquid' } },
         ] },
+      ...([
+        ['mentionsProvider', '提及通道', 'Mentions provider'],
+        ['searchProvider', '搜索通道', 'Search provider'],
+        ['threadProvider', '推文上下文通道', 'Thread provider'],
+      ] as const).map(([key, zh, en]) => ({ key, type: 'select' as const, label: { zh, en }, options: [
+        { value: 'cookie', label: { zh: 'Cookie', en: 'Cookies' } },
+        { value: 'newsliquid', label: { zh: 'NewsLiquid', en: 'NewsLiquid' } },
+      ] })),
       { key: 'mentions', type: 'switch', label: { zh: '接收提及', en: 'Receive mentions' },
         hint: { zh: '打开后，别人在 X 上直接 @ 机器人账号的推文都会收到。', en: 'Receive X posts that directly mention the bot account.' } },
       { key: 'queries', type: 'rows', label: { zh: '关键词搜索（可选）', en: 'Keyword searches (optional)' },
@@ -81,7 +89,7 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
         if (!id) return { messages: [], body: {} }
         const cache = ctx.state.get(CONTEXT) ?? []
         const now = Date.now()
-        const newsliquid = config.readProvider === 'newsliquid' ? xNewsLiquidTarget(config) : undefined
+        const newsliquid = xProviders(config).thread === 'newsliquid' ? xNewsLiquidTarget(config) : undefined
         let messages = cache.find(item => item.id === id && now - item.at < 300_000
           && (newsliquid ? xNewsLiquidStatus(item.newsliquid, config) : !item.newsliquid))?.messages
         if (!messages) {
@@ -169,7 +177,9 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
           if (error instanceof XCliError && error.missingCredentials) {
             failures = rateFailures = 0
             readyOnce = false
-            if (config.readProvider === 'cookie') ctx.state.set(xAccountKey, undefined)
+            const p = xProviders(config)
+            if (error.provider !== 'newsliquid' && ((config.mentions && p.mentions === 'cookie')
+              || (config.queries.length > 0 && p.search === 'cookie'))) ctx.state.set(xAccountKey, undefined)
             ctx.report(X_SOURCE, { state: 'paused', detail: error.message })
             await waitPause(seconds * 1000)
             continue

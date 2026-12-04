@@ -509,6 +509,7 @@ The hub coalesces startup, model settings and credential changes into a runtime 
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
 | `tests/telegram.spec.ts` | The Telegram Source: opt-in health states, DM/group/Forum Topic intake and default repository routing, KV thread context, idempotent replies and `gone` handling, proxy forwarding, token redaction, and numeric ID / `@username` Policy matching |
 | `tests/x.spec.ts` | `twitter-cli` credential isolation, X polling and conversation routing, draft HTTP actions, hard reply targets and rate limits |
+| `tests/x-newsliquid.spec.ts` | NewsLiquid request log outcomes, cancellation, credential redaction, and serialized response bounds |
 | `tests/chat.spec.ts` | The main-Session chat Source: queued messages become requests and steered ones pass, the sender's identity, the Trigger, and replies written back into the main Session once |
 | `tests/local.spec.ts` | The Local Source: its conversation storage, the Trigger of a submission, the Channel that stores replies, the thread context and the ticket's environment |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |

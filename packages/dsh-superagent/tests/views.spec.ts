@@ -7,6 +7,7 @@ import { SettingsSchema } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind } from '../src/sources/github.ts'
+import { sourceRequestLogsKey, type SourceRequestLog } from '../src/sources/host.ts'
 import { snapshot, threadSummary, ticketSummary, triggerView } from '../src/app/views/records.ts'
 import { basisFacts, ticketDetail } from '../src/app/views/tickets.ts'
 import { threadDetail } from '../src/app/views/threads.ts'
@@ -115,6 +116,15 @@ it('states each Source by the first state that holds', () => {
   expect(states({ problem }, { feishu: { state: 'ready', detail: '' }, history: { state: 'ready', detail: '' }, github: { state: 'ready',
     detail: '' } }))
     .toEqual({ feishu: 'setup', github: 'setup' })
+})
+
+it('returns request logs only on the source that owns them', () => {
+  const host = views()
+  const request: SourceRequestLog = { id: 'request', at, capability: 'search', provider: 'cookie', ok: false,
+    transport: 'cli', method: 'CLI', target: 'twitter search', exitCode: 1, durationMs: 2, request: {} }
+  host.store.set(sourceRequestLogsKey('github'), [request])
+  expect(Object.fromEntries(sourcesStatus(host, {}, {}).map(source => [source.id, source.requests])))
+    .toEqual({ feishu: [], github: [request] })
 })
 
 it('follows the Ticket\'s stage: a blocked Ticket a person answered since is working, with no retry, note or turn end', () => {

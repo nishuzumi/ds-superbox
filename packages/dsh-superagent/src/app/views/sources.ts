@@ -1,7 +1,7 @@
 /** Source status view with health, poll activity, 24-hour trigger counts, and recent arrivals, filters, and dropped messages. */
 import { threadKey } from '../../core/index.ts'
 import type { Deployment } from '../../deployment.ts'
-import { sourcePollRunsKey, type Health } from '../../sources/host.ts'
+import { sourcePollRunsKey, sourceRequestLogsKey, type Health } from '../../sources/host.ts'
 import type { SourceInstance } from '../../sources/kind.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import type { SetupProblem } from '../../setup.ts'
@@ -59,6 +59,7 @@ export function sourcesStatus(host: ViewHost, health: HealthMap, setup: SetupSta
     return { ...named, installed: instance.installed, enabled: instance.enabled, state: sourceState(instance, parts, setup), health: parts,
       ...problem ? { problem } : {}, stats: stats[instance.id] ?? { received: 0, filtered: 0, lastAt: '' }, filtered: filtered(instance.id),
       activity: store.get(sourcePollRunsKey(instance.id)) ?? [], recent: recent(instance.id),
+      requests: store.get(sourceRequestLogsKey(instance.id)) ?? [],
       dropped: dropped.filter(item => item.channel.source === instance.id) }
   })
 }

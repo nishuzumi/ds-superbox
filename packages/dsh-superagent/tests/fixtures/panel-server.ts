@@ -26,7 +26,7 @@ import type { Health } from '../../src/sources/host.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'
 import type { LocalThreadPage, LocalThreadSummary } from '../../src/sources/local-store.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../../src/sources/telegram-http.ts'
-import { extractXCookies, XConfigSchema, XCredentialsInput, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xTextLength } from '../../src/sources/x.ts'
+import { extractXCookies, XConfigSchema, XCredentialsInput, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProviders, xTextLength } from '../../src/sources/x.ts'
 import { testDeployment } from './deployment.ts'
 
 export const MEMBER = 'ou_alice'
@@ -197,6 +197,7 @@ function sourceStatuses(): SourceStatusRow[] {
     return { id: kind.kind, title: kind.title, installed: true, enabled, state, health, ...problem ? { problem } : {},
       stats: { received: feishu ? 12 : 0, filtered: feishu ? 2 : 0, lastAt: '2026-09-23T00:00:00Z' },
       activity: server.sourceActivity?.[kind.kind] ?? [], recent: server.sourceRecent?.[kind.kind] ?? [],
+      requests: [],
       filtered: feishu ? [] : [{ id: 'e9', at: '2026-09-23T00:02:00Z', actor: actor('github', 'someone'), preview: 'looks wrong',
         reason: { code: 'source_disabled' } }],
       dropped: server.dropped.filter(item => item.channel.source === kind.kind && item.dropped.at >= dayAgo()) }
@@ -472,6 +473,7 @@ function describeFakeXCredential(): XCredentialView {
     : { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
   return { configured: status.configured, authToken: { ref: authTokenRef, ...status }, ct0: { ref: ct0Ref, ...status },
     ...(xAccount ? { account: xAccount } : {}), readProvider,
+    providers: xProviders(config),
     newsliquid: { ...target, configured: Boolean(token),
       writable: target.ref !== authTokenRef && target.ref !== ct0Ref && (!token || token.source === 'file'),
       ...(token ? { source: token.source } : {}), ...(verified ? { verifiedAt: verified.verifiedAt } : {}) } }

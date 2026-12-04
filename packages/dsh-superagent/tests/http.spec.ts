@@ -16,7 +16,7 @@ import { GithubConfigSchema } from '../src/deployment.ts'
 import { createCredentialStore } from '../src/infra/credentials.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
-import { sourcePollRunsKey, type SourcePollRun } from '../src/sources/host.ts'
+import { sourcePollRunsKey, sourceRequestLogsKey, type SourcePollRun, type SourceRequestLog } from '../src/sources/host.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { xAccountKey, xNewsLiquidKey } from '../src/sources/x.ts'
 import { startRuntime } from './fixtures/host.ts'
@@ -156,6 +156,10 @@ it('serves source poll activity and the latest accepted and filtered arrivals se
       fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, streams: [], error: 'X poll failed',
     }]
     store.set(sourcePollRunsKey('x'), activity)
+    const requests: SourceRequestLog[] = [{ id: 'request-1', at: activity[0]!.at, capability: 'search', provider: 'newsliquid',
+      ok: true, transport: 'http', method: 'POST', target: '/open/twitter_search', statusCode: 200, durationMs: 25,
+      request: { body: { query: '#router' } }, response: { success: true, count: 2 } }]
+    store.set(sourceRequestLogsKey('x'), requests)
     const actor = { source: 'x', id: 'alice' }
     const accepted: Trigger = {
       id: 'x:accepted', source: 'x', at: new Date(now - 1000).toISOString(), threads: [{ source: 'x', id: '1' }],
@@ -172,7 +176,7 @@ it('serves source poll activity and the latest accepted and filtered arrivals se
     }
     const owner = { cookie: 'owner' }
     expect(await call('GET', 'sources', undefined, owner)).toMatchObject({ status: 200, body: expect.arrayContaining([expect.objectContaining({
-      id: 'x', activity, stats: { received: 12, filtered: 11, lastAt: activity[0]!.at }, recent: [{
+      id: 'x', activity, requests, stats: { received: 12, filtered: 11, lastAt: activity[0]!.at }, recent: [{
         id: accepted.id, at: accepted.at, actor: { ...actor, name: { zh: 'alice', en: 'alice' } }, preview: accepted.text,
         url: accepted.url, stream: 'queries', query: '#router',
       }], filtered: Array.from({ length: 10 }, (_, i) => expect.objectContaining({ id: `x:filtered-${i}`, reason: { code: 'not_a_member' } })),
@@ -421,7 +425,8 @@ console.log(JSON.stringify({ ok: true, schema_version: '1', data: { user: { id: 
     expect((await serve(host)('GET', endpoint)).status).toBe(401)
     expect(await request('GET', endpoint, undefined, owner)).toEqual({ status: 200, body: { configured: false,
       authToken: { ref: 'TEST_AUTH', configured: false, writable: true }, ct0: { ref: 'TEST_CSRF', configured: false, writable: true },
-      readProvider: 'cookie', newsliquid: { ref: 'OPENNEWS_TOKEN', baseUrl: 'https://ai.6551.io', configured: false, writable: true } } })
+      readProvider: 'cookie', providers: { mentions: 'cookie', search: 'cookie', thread: 'cookie', reply: 'cookie' },
+      newsliquid: { ref: 'OPENNEWS_TOKEN', baseUrl: 'https://ai.6551.io', configured: false, writable: true } } })
     expect((await request('POST', `${endpoint}/verify`, undefined, owner)).status).toBe(400)
     expect(await request('PUT', endpoint, { rawCookie: `auth_token=${auth}` }, owner)).toEqual({ status: 400, body: { error: 'Missing ct0 cookie' } })
     expect((await request('PUT', endpoint, { authToken: auth, ct0: csrf, rawCookie: '' }, owner)).status).toBe(400)
@@ -486,7 +491,8 @@ it('verifies and stores NewsLiquid tokens write-only, restores failed changes, a
   const credentials = createCredentialStore({ get: (name: string) => name === 'credentials' ? native : undefined }, dir)
   const wakes = vi.fn()
   credentials.subscribe(wakes)
-  const config = { readProvider: 'newsliquid', newsliquidTokenRef: ref, newsliquidBaseUrl: 'https://news.example///', accountHandle: '@NewsBot' }
+  const config = { readProvider: 'newsliquid', searchProvider: 'cookie', newsliquidTokenRef: ref,
+    newsliquidBaseUrl: 'https://news.example///', accountHandle: '@NewsBot' }
   const request = serve({ store, credentials }, '127.0.0.1', connection)
   const endpoint = 'credentials/x/newsliquid'
   const owner = { cookie: 'owner' }
@@ -504,7 +510,8 @@ it('verifies and stores NewsLiquid tokens write-only, restores failed changes, a
       expect((await request(method, path, undefined, { ...owner, origin: 'https://evil.example' })).status).toBe(403)
     }
     expect(await request('GET', 'credentials/x', undefined, owner)).toMatchObject({ status: 200, body: { configured: false,
-      readProvider: 'newsliquid', newsliquid: { ref, baseUrl: 'https://news.example', configured: false, writable: true } } })
+      readProvider: 'newsliquid', providers: { mentions: 'newsliquid', search: 'cookie', thread: 'newsliquid', reply: 'cookie' },
+      newsliquid: { ref, baseUrl: 'https://news.example', configured: false, writable: true } } })
     expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 400 })
     expect(await request('PUT', endpoint, { token: `${token}\r\nHeader: x` }, owner)).toEqual({ status: 400, body: { error: 'Invalid NewsLiquid API token format' } })
     expect(fetchMock).not.toHaveBeenCalled()

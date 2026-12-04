@@ -39,7 +39,7 @@ import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
 import { XCliError, xRunner } from '../sources/x-cli.ts'
 import { xNewsLiquidClient } from '../sources/x-newsliquid.ts'
 import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices,
-  xNewsLiquidKey, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProfile, type XAccountProfile, type XConfig } from '../sources/x.ts'
+  xNewsLiquidKey, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProfile, xProviders, xRequestLogger, type XAccountProfile, type XConfig } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
@@ -495,6 +495,7 @@ function xConfig(settings: SettingsValue): XConfig {
 
 function xCredentialRoutes(runtime: HttpHost) {
   const { credentials, store } = runtime
+  const log = xRequestLogger(store)
   let busy = false
   const config = () => xConfig(store.settings())
   async function read(ref: string) {
@@ -508,6 +509,7 @@ function xCredentialRoutes(runtime: HttpHost) {
     const account = configured && !busy ? xAccount(store.get(xAccountKey), refs) : undefined
     const verified = token.configured && !busy ? xNewsLiquidStatus(store.get(xNewsLiquidKey), refs) : undefined
     return { configured, authToken, ct0, ...(account ? { account } : {}), readProvider: refs.readProvider,
+      providers: xProviders(refs),
       newsliquid: { ...token, baseUrl: target.baseUrl, writable: token.writable && (!token.source || token.source === 'file')
         && token.ref !== refs.authTokenRef && token.ref !== refs.ct0Ref,
         ...(verified ? { verifiedAt: verified.verifiedAt } : {}) } }
@@ -527,7 +529,7 @@ function xCredentialRoutes(runtime: HttpHost) {
     return describe()
   })
   async function verify(refs: XConfig, resolve: CredentialStore['resolve']): Promise<XAccountProfile> {
-    try { return xProfile(await xRunner(refs, resolve).whoami()) }
+    try { return xProfile(await xRunner(refs, resolve, log).whoami()) }
     catch (error) {
       if (error instanceof XCliError && error.missingCredentials) throw new RouteError(400, 'Configure both X cookies first')
       throw new RouteError(502, 'X account verification failed. Check the cookies and X connection.')
@@ -612,7 +614,7 @@ function xCredentialRoutes(runtime: HttpHost) {
     }
     if (method !== 'delete') {
       const resolve = method === 'verify' ? (key: string) => credentials.resolve(key) : async () => method.token
-      try { await xNewsLiquidClient(current, resolve).verify(current.accountHandle) }
+      try { await xNewsLiquidClient(current, resolve, log).verify(current.accountHandle) }
       catch (error) {
         if (error instanceof XCliError) throw new RouteError(error.missingCredentials ? 400 : 502, error.message)
         throw new RouteError(502, 'NewsLiquid token verification failed')

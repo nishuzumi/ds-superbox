@@ -1,10 +1,11 @@
 /** Host-only twitter-cli subprocess adapter. Cookies are resolved afresh and passed only in the child environment. */
-import { execFile } from 'node:child_process'
+import { execFile, type ExecFileException } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { X_COOKIE_VALUE } from './x-cookies.ts'
+import type { SourceRequestCapability, SourceRequestLog } from './host.ts'
 
 const Handle = z.string().regex(/^@?[A-Za-z0-9_]{1,15}$/)
 const Id = z.string().regex(/^\d+$/)
@@ -61,17 +62,70 @@ export interface XTweet {
   author: { username: string }
 }
 export type XThreadTweet = Omit<XTweet, 'author'> & { author: { username?: string } }
+export type XRequestLogger = (entry: Omit<SourceRequestLog, 'id'>) => string | void
+type OnLogged = (id: string) => void
+
+export function xProxySecrets(proxy?: string): string[] {
+  const url = proxy ? URL.parse(proxy) : null
+  return [url?.username, url?.password].flatMap(value => {
+    if (!value) return []
+    try { return [value, decodeURIComponent(value)] } catch { return [value] }
+  })
+}
+
+export function sanitizeXRequest(entry: Omit<SourceRequestLog, 'id'>, credentials: readonly (string | undefined)[] = []) {
+  const secrets = [...new Set(credentials.flatMap(value => {
+    if (!value) return []
+    try { return [value, encodeURIComponent(value)] } catch { return [value] }
+  }))].sort((a, b) => b.length - a.length)
+  const clean = (raw: string) => {
+    const value = secrets.reduce((text, secret) => text.replaceAll(secret, '[redacted]'), raw)
+      .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    return secrets.some(secret => value.includes(secret)) ? '' : value
+  }
+  const scrub = (value: unknown): unknown => {
+    if (typeof value === 'string') return clean(value).slice(0, 1024)
+    if (Array.isArray(value)) return value.map(scrub)
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key),
+      /^(?:authorization|cookie|auth|auth[_-]?token|ct0|token|opennews_token|twitter_auth_token|twitter_ct0|proxyurl)$/i.test(key)
+        ? (key === 'Authorization' ? 'Bearer [redacted]' : '[redacted]') : scrub(item)]))
+    return value
+  }
+  const safe = { ...entry, request: scrub(entry.request) as SourceRequestLog['request'],
+    ...(entry.argSummary === undefined ? {} : { argSummary: clean(entry.argSummary).slice(0, 120) }),
+    ...(entry.error === undefined ? {} : { error: clean(entry.error).slice(0, 512) }),
+    ...(entry.outcome?.sentUrl ? { outcome: { ...entry.outcome, sentUrl: clean(entry.outcome.sentUrl) } } : {}),
+  }
+  if (entry.response === undefined) return safe
+  const response = scrub(entry.response)
+  const json = JSON.stringify(response)
+  let preview = json.slice(0, 1022)
+  while (JSON.stringify(preview).length > 1024) preview = preview.slice(0, Math.floor(preview.length / 2))
+  return { ...safe, response: json.length <= 1024 ? response : preview }
+}
+
+export function summarizeXResponse(value: unknown[]): { count: number; sampleIds: string[] } {
+  return { count: value.length, sampleIds: value.slice(0, 5).flatMap(item => {
+    const tweet = item as { idStr?: unknown; id?: unknown; twId?: unknown } | null
+    const id = tweet?.idStr ?? tweet?.id ?? tweet?.twId
+    return typeof id === 'number' || typeof id === 'string' && /^\d+$/.test(id) ? [String(id).slice(0, 32)] : []
+  }) }
+}
+
 export interface XRunner {
   whoami(signal?: AbortSignal): Promise<XIdentity>
-  mentions(handle: string, signal?: AbortSignal): Promise<XTweet[]>
-  search(query: string, signal?: AbortSignal): Promise<XTweet[]>
+  cookieIdentity?(signal?: AbortSignal): Promise<XIdentity>
+  newsIdentity?(handle: string, signal?: AbortSignal): Promise<XIdentity>
+  mentions(handle: string, signal?: AbortSignal, onLogged?: OnLogged): Promise<XTweet[]>
+  search(query: string, signal?: AbortSignal, onLogged?: OnLogged): Promise<XTweet[]>
   thread(id: string, signal?: AbortSignal): Promise<XThreadTweet[]>
   reply(id: string, text: string): Promise<string | undefined>
 }
 
 /** A sanitized X provider failure classified for polling backoff or credential setup. */
 export class XCliError extends Error {
-  constructor(readonly rateLimited = false, readonly missingCredentials = false, message?: string) {
+  constructor(readonly rateLimited = false, readonly missingCredentials = false, message?: string,
+    readonly provider?: SourceRequestLog['provider']) {
     super(message ?? (missingCredentials ? 'Set both X credential references before enabling the Source' : rateLimited ? 'X rate limit reached' : 'X CLI request failed'))
   }
 }
@@ -105,8 +159,9 @@ function cliHome(): string {
 }
 
 export function xRunner(config: { cli?: string; authTokenRef: string; ct0Ref: string; proxyUrl?: string },
-  resolve: (ref: string) => Promise<string | undefined>): XRunner {
-  async function run(args: string[], signal?: AbortSignal): Promise<string> {
+  resolve: (ref: string) => Promise<string | undefined>, onRequestLog?: XRequestLogger): XRunner {
+  async function run<T>(capability: SourceRequestCapability, args: string[], parse: (output: string) => T,
+    signal?: AbortSignal, onLogged?: OnLogged): Promise<T> {
     const [auth, ct0] = await Promise.all([config.authTokenRef, config.ct0Ref].map(ref => resolve(ref))).catch(() => { throw new XCliError() })
     if (!auth || !ct0) throw new XCliError(false, true)
     if (!X_COOKIE_VALUE.test(auth) || !X_COOKIE_VALUE.test(ct0)) throw new XCliError()
@@ -124,21 +179,50 @@ export function xRunner(config: { cli?: string; authTokenRef: string; ct0Ref: st
       TWITTER_CT0: ct0,
       ...(proxy ? { TWITTER_PROXY: proxy } : {}),
     }
-    const result = Promise.withResolvers<string>()
+    signal?.throwIfAborted()
+    const started = Date.now()
+    const target = `twitter ${args[0]}`
+    const secrets = [auth, ct0, ...xProxySecrets(proxy)]
+    const log = (ok: boolean, exitCode: number | undefined, response: unknown, error?: string, sentUrl?: string) => {
+      if (signal?.aborted || !onRequestLog) return
+      const id = onRequestLog(sanitizeXRequest({
+        at: new Date(started).toISOString(), capability, provider: 'cookie', ok, transport: 'cli', method: 'CLI', target,
+        durationMs: Math.max(0, Date.now() - started), exitCode, response, error,
+        ...(capability === 'reply' ? { argSummary: args.at(-1) } : {}),
+        request: { command: capability === 'reply' ? `${target} ${args.at(-2)} [reply text omitted]` : `twitter ${args.join(' ')}`,
+          credentials: { TWITTER_AUTH_TOKEN: '[redacted]', TWITTER_CT0: '[redacted]' } },
+        ...(sentUrl ? { outcome: { sentUrl } } : {}),
+      }, secrets))
+      if (id) onLogged?.(id)
+    }
+    const result = Promise.withResolvers<{ error: ExecFileException | null; stdout: string; stderr: string }>()
     execFile(cli, args, { cwd: home, env, signal, timeout: 45_000, maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) {
-        result.reject(signal?.aborted
-          ? (signal.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted', 'AbortError'))
-          : new XCliError(isRateLimited(stdout, stderr)))
-        return
-      }
-      result.resolve([auth, ct0].reduce((output, secret) => output.replaceAll(secret, '[redacted]'), stdout))
+      result.resolve({ error, stdout, stderr })
     })
-    return result.promise
+    const execution = await result.promise
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted', 'AbortError')
+    if (execution.error) {
+      const failure = new XCliError(isRateLimited(execution.stdout, execution.stderr))
+      const code = execution.error.code
+      log(false, typeof code === 'number' ? code : undefined, { ok: false, error: failure.message }, failure.message)
+      throw failure
+    }
+    let data: T
+    try {
+      data = parse([auth, ct0].reduce((output, secret) => output.replaceAll(secret, '[redacted]'), execution.stdout))
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : 'X CLI request failed'
+      log(false, 0, { ok: false, error: message }, message)
+      throw failure
+    }
+    const url = capability === 'reply' && typeof data === 'string' ? data : undefined
+    const summary = Array.isArray(data) ? summarizeXResponse(data) : url ? { url } : {}
+    log(true, 0, { ok: true, ...summary }, undefined, url)
+    return data
   }
 
-  async function tweets(args: string[], signal?: AbortSignal): Promise<XTweet[]> {
-    const data = parseEnvelope(await run(args, signal), TweetsData, 'X CLI returned invalid tweet data')
+  async function tweets(capability: 'mentions' | 'search' | 'thread', args: string[], signal?: AbortSignal, onLogged?: OnLogged): Promise<XTweet[]> {
+    const data = await run(capability, args, output => parseEnvelope(output, TweetsData, 'X CLI returned invalid tweet data'), signal, onLogged)
     return data.map(item => ({
       id: item.id,
       ...item.conversationId ? { conversationId: item.conversationId } : {},
@@ -152,21 +236,23 @@ export function xRunner(config: { cli?: string; authTokenRef: string; ct0Ref: st
 
   return {
     async whoami(signal) {
-      const data = parseEnvelope(await run(['whoami', '--json'], signal), WhoamiData)
+      const data = await run('identity', ['whoami', '--json'], output => parseEnvelope(output, WhoamiData), signal)
       const { id, screenName, username, verified } = data.user
       const isBlueVerified = Boolean(verified)
       return { handle: (screenName ?? username)!.replace(/^@/, ''), userId: id, isBlueVerified, maxReplyLength: isBlueVerified ? 4000 : 280 }
     },
-    mentions(handle, signal) {
+    mentions(handle, signal, onLogged) {
       const clean = Handle.parse(handle).replace(/^@/, '')
-      return tweets(['search', '--type', 'Latest', '--max', '20', '--exclude', 'retweets', '--json', '--', `@${clean}`], signal)
+      return tweets('mentions', ['search', '--type', 'Latest', '--max', '20', '--exclude', 'retweets', '--json', '--', `@${clean}`], signal, onLogged)
     },
-    search: (query, signal) => tweets(['search', '--type', 'Latest', '--max', '20', '--json', '--', query], signal),
-    thread: (id, signal) => tweets(['tweet', Id.parse(id), '--max', '40', '--json'], signal),
+    search: (query, signal, onLogged) => tweets('search', ['search', '--type', 'Latest', '--max', '20', '--json', '--', query], signal, onLogged),
+    thread: (id, signal) => tweets('thread', ['tweet', Id.parse(id), '--max', '40', '--json'], signal),
     async reply(id, text) {
-      const data = parseEnvelope(await run(['reply', '--json', '--', Id.parse(id), text]), ReplyData)
-      if (data.success === false) throw new XCliError()
-      return data.url ?? (data.id ? `https://x.com/i/status/${data.id}` : undefined)
+      return run('reply', ['reply', '--json', '--', Id.parse(id), text], output => {
+        const data = parseEnvelope(output, ReplyData)
+        if (data.success === false) throw new XCliError()
+        return data.url ?? (data.id ? `https://x.com/i/status/${data.id}` : undefined)
+      })
     },
   }
 }

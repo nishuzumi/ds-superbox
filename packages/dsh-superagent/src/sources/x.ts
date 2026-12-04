@@ -4,9 +4,9 @@ import { z } from 'zod'
 import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF, DEFAULT_X_NEWSLIQUID_TOKEN_REF } from '../infra/credentials.ts'
 import { family, record } from '../kv.ts'
-import { XCliError, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRunner, type XTweet } from './x-cli.ts'
+import { sanitizeXRequest, XCliError, xProxySecrets, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRequestLogger, type XRunner, type XTweet } from './x-cli.ts'
 import { parseXCookies } from './x-cookies.ts'
-import { sourcePollRunsKey, type SourceContext, type SourcePollRun, type SourcePollStream } from './host.ts'
+import { sourcePollRunsKey, sourceRequestLogsKey, type SourceContext, type SourcePollRun, type SourcePollStream, type SourceRequestOutcome } from './host.ts'
 import { pause } from './poll.ts'
 import { isAllowedNewsLiquidBaseUrl, NEWSLIQUID_TOKEN_VALUE, normalizeNewsLiquidBaseUrl, resolveNewsLiquidToken, xNewsLiquidClient } from './x-newsliquid.ts'
 import type { SourceRegistry } from './registry.ts'
@@ -21,6 +21,9 @@ export const XConfigSchema = z.strictObject({
   ct0Ref: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_CT0_REF),
   proxyUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
   readProvider: z.enum(['cookie', 'newsliquid']).default('cookie'),
+  mentionsProvider: z.enum(['cookie', 'newsliquid']).optional(),
+  searchProvider: z.enum(['cookie', 'newsliquid']).optional(),
+  threadProvider: z.enum(['cookie', 'newsliquid']).optional(),
   newsliquidTokenRef: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_NEWSLIQUID_TOKEN_REF),
   newsliquidBaseUrl: z.preprocess(blankToUndefined, z.string().trim().refine(isAllowedNewsLiquidBaseUrl, 'NewsLiquid API URL must use HTTPS (or HTTP for localhost) without credentials, query, or fragment').optional()),
   accountHandle: z.preprocess(blankToUndefined, handle.optional()),
@@ -38,6 +41,14 @@ export const XConfigSchema = z.strictObject({
   maxRepliesPerHour: z.number().int().min(1).max(120).default(10),
 })
 export type XConfig = z.infer<typeof XConfigSchema>
+export type XProvider = 'cookie' | 'newsliquid'
+export interface XProviders { mentions: XProvider; search: XProvider; thread: XProvider; reply: 'cookie' }
+export const xProviders = (config: Pick<XConfig, 'readProvider' | 'mentionsProvider' | 'searchProvider' | 'threadProvider'>): XProviders => ({
+  mentions: config.mentionsProvider ?? config.readProvider,
+  search: config.searchProvider ?? config.readProvider,
+  thread: config.threadProvider ?? config.readProvider,
+  reply: 'cookie',
+})
 export interface XAccountProfile extends XIdentity { checkedAt: string }
 type XCredentialRefs = Pick<XConfig, 'authTokenRef' | 'ct0Ref'>
 export const xAccountKey = record<{ refs: XCredentialRefs; account: XAccountProfile }>('x-account-profile')
@@ -92,14 +103,38 @@ export const X_SEARCH_INTERVAL_MS = 60_000
 const triggerId = (id: string) => `x:${id}`
 export const tweetUrl = (author: string | undefined, id: string) =>
   author ? `https://x.com/${normalizeHandle(author)}/status/${id}` : `https://x.com/i/status/${id}`
+export function xRequestLogger(state: Pick<SourceContext['state'], 'get' | 'set'>, credentials: () => readonly (string | undefined)[] = () => []): XRequestLogger {
+  return entry => {
+    const id = randomUUID()
+    const key = sourceRequestLogsKey(X_SOURCE)
+    state.set(key, [{ ...sanitizeXRequest(entry, credentials()), id }, ...(state.get(key) ?? [])].slice(0, 30))
+    return id
+  }
+}
+
 export function runnerFor(ctx: SourceContext, config: XConfig): XRunner {
-  const resolve = (ref: string) => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined)
-  const cookieRunner = xRunner(config, resolve)
-  if (config.readProvider === 'cookie') return cookieRunner
-  const newsliquid = xNewsLiquidClient(config, resolve)
+  const resolveCredential = (ref: string) => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined)
+  const refs = [...new Set([config.authTokenRef, config.ct0Ref, config.newsliquidTokenRef])]
+  const secrets = new Map<string, string | undefined>()
+  let redactionReady: Promise<unknown> | undefined
+  const resolve = async (ref: string) => {
+    redactionReady ??= Promise.allSettled(refs.map(async key => { secrets.set(key, await resolveCredential(key)) }))
+    const [value] = await Promise.all([resolveCredential(ref), redactionReady])
+    secrets.set(ref, value)
+    return value
+  }
+  const log = xRequestLogger(ctx.state, () => [...secrets.values(), ...xProxySecrets(config.proxyUrl)])
+  const cookieRunner = xRunner(config, resolve, log)
+  const p = xProviders(config)
+  const newsliquid = xNewsLiquidClient(config, resolve, log)
   return {
-    whoami: config.accountHandle ? signal => newsliquid.userInfo(config.accountHandle!, signal) : cookieRunner.whoami,
-    mentions: newsliquid.mentions, search: newsliquid.search, thread: newsliquid.thread, reply: cookieRunner.reply,
+    whoami: p.mentions === 'newsliquid' && config.accountHandle ? signal => newsliquid.userInfo(config.accountHandle!, signal) : cookieRunner.whoami,
+    cookieIdentity: cookieRunner.whoami,
+    newsIdentity: newsliquid.userInfo,
+    mentions: p.mentions === 'newsliquid' ? newsliquid.mentions : cookieRunner.mentions,
+    search: p.search === 'newsliquid' ? newsliquid.search : cookieRunner.search,
+    thread: p.thread === 'newsliquid' ? newsliquid.thread : cookieRunner.thread,
+    reply: cookieRunner.reply,
   }
 }
 
@@ -130,11 +165,14 @@ export function compileXSearchQuery(raw: string): string {
 }
 
 async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<XIdentity | undefined> {
-  if (config.readProvider === 'newsliquid' && config.accountHandle) {
+  const p = xProviders(config)
+  const newsIdentity = config.mentions ? p.mentions === 'newsliquid' : p.search === 'newsliquid' && config.queries.length > 0
+  if (newsIdentity && config.accountHandle) {
     const handle = normalizeHandle(config.accountHandle)
     const cached = xNewsLiquidStatus(ctx.state.get(xNewsLiquidAccountKey), config)
-    if (cached?.handle === handle && Date.now() - Date.parse(cached.account.checkedAt) < 3600_000) return cached.account
-    const account = xProfile(await runner.whoami(signal))
+    const age = cached ? Date.now() - Date.parse(cached.account.checkedAt) : Infinity
+    if (cached?.handle === handle && age >= 0 && age < 3600_000) return cached.account
+    const account = xProfile(await (runner.newsIdentity ? runner.newsIdentity(handle, signal) : runner.whoami(signal)))
     signal?.throwIfAborted()
     ctx.state.set(xNewsLiquidAccountKey, { ...xNewsLiquidTarget(config), handle, account })
     return account
@@ -142,17 +180,18 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
 
   const refs = { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }
   const previous = xAccount(ctx.state.get(xAccountKey), refs)
-  if (config.readProvider === 'newsliquid') {
+  if (newsIdentity) {
+    if (!config.mentions) return previous
     const cookies = await Promise.all([refs.authTokenRef, refs.ct0Ref].map(ref => ctx.resolveCredential?.(ref)))
       .catch(() => { throw new XCliError() })
     if (!cookies.every(Boolean)) {
-      if (!config.mentions || config.queries.length) return undefined
-      throw new XCliError(false, true, 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid')
+      if (config.queries.length) return undefined
+      throw new XCliError(false, true, 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid', 'newsliquid')
     }
-    if (previous || !config.mentions) return previous
+    if (previous) return previous
   }
 
-  const account = await runner.whoami(signal)
+  const account = await (runner.cookieIdentity ?? runner.whoami)(signal)
   signal?.throwIfAborted()
   if (previous?.handle !== account.handle || previous.userId !== account.userId || previous.isBlueVerified !== account.isBlueVerified
     || Date.now() - Date.parse(previous.checkedAt) >= 3600_000) {
@@ -164,13 +203,17 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
 export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal, searchIntervalMs = 0): Promise<void> {
   signal?.throwIfAborted()
   const startedAt = Date.now()
+  const p = xProviders(config)
   const excluded = { seen: 0, self: 0, blocked: 0, filtered: 0 }
   const streams: SourcePollStream[] = []
+  const outcomes = new Map<string, SourceRequestOutcome>()
+  type Intake = { fetched: number; accepted: number; excluded: typeof excluded }
   let accepted = 0
   let status: SourcePollRun['status'] = 'ok'
   let errorMessage: string | undefined
 
-  async function readStream(stream: SourcePollStream['stream'], label: string, read: () => Promise<XTweet[]>) {
+  async function readStream(stream: SourcePollStream['stream'], label: string, read: (onLogged: (id: string) => void) => Promise<XTweet[]>) {
+    const provider = stream === 'mentions' ? p.mentions : p.search
     const previousSearchAt = searchIntervalMs > 0 ? ctx.state.get(lastSearchAtKey) : undefined
     if (searchIntervalMs > 0) {
       const now = Date.now()
@@ -181,42 +224,52 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       }
       ctx.state.set(lastSearchAtKey, Date.now())
     }
+    let logId: string | undefined
     try {
-      const tweets = await read()
-      streams.push({ stream, label, ok: true, fetched: tweets.length })
-      return tweets
+      const tweets = await read(id => { logId = id })
+      const outcome: Intake = { fetched: tweets.length, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 } }
+      if (logId) outcomes.set(logId, outcome)
+      streams.push({ stream, provider, label, ok: true, fetched: tweets.length })
+      return { tweets, outcome }
     } catch (error) {
+      if (logId) outcomes.set(logId, { fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 } })
       if (searchIntervalMs > 0 && error instanceof XCliError && error.missingCredentials) ctx.state.set(lastSearchAtKey, previousSearchAt)
       if (signal?.aborted) throw error
-      streams.push({ stream, label, ok: false, fetched: 0, error: error instanceof XCliError ? error.message : 'X poll failed' })
+      streams.push({ stream, provider, label, ok: false, fetched: 0, error: error instanceof XCliError ? error.message : 'X poll failed' })
       throw error
     }
   }
 
   try {
-    if (config.readProvider === 'newsliquid' && !config.mentions && !config.queries.length) {
+    if (!config.mentions && !config.queries.length && p.mentions === 'newsliquid' && p.search === 'newsliquid' && p.thread === 'newsliquid') {
       await resolveNewsLiquidToken(config.newsliquidTokenRef, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
       signal?.throwIfAborted()
       return
     }
     const account = await pollIdentity(ctx, config, runner, signal)
     signal?.throwIfAborted()
-    const cookieAccount = config.readProvider === 'newsliquid' && config.accountHandle
-      ? xAccount(ctx.state.get(xAccountKey), config) : undefined
+    const cookieAccount = xAccount(ctx.state.get(xAccountKey), config)
     const selfAccounts = [account, cookieAccount].filter((item): item is XIdentity => Boolean(item))
     const seen = new Set(ctx.state.get(seenKey) ?? [])
     const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
     const mentions = config.mentions && account
-      ? await readStream('mentions', `@${account.handle.replace(/^@/, '')}`, () => runner.mentions(account.handle, signal)) : []
-    const addressed = new Set(mentions.map(tweet => tweet.id))
-    const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
+      ? await readStream('mentions', `@${account.handle.replace(/^@/, '')}`, onLogged => runner.mentions(account.handle, signal, onLogged)) : undefined
+    const addressed = new Set<string>()
+    const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number]; outcome: Intake }>()
+    if (mentions) for (const tweet of mentions.tweets) {
+      if (addressed.has(tweet.id)) mentions.outcome.excluded.seen++
+      addressed.add(tweet.id)
+      entries.set(tweet.id, { tweet, outcome: mentions.outcome })
+    }
     let queryFailure: { error: unknown } | undefined
     for (const query of config.queries) {
       signal?.throwIfAborted()
       try {
-        const tweets = await readStream('queries', query.name || query.query, () => runner.search(compileXSearchQuery(query.query), signal))
-        for (const tweet of tweets) {
-          if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
+        const read = await readStream('queries', query.name || query.query, onLogged => runner.search(compileXSearchQuery(query.query), signal, onLogged))
+        for (const tweet of read.tweets) {
+          const previous = entries.get(tweet.id)
+          if (previous) read.outcome.excluded.seen++
+          if (!previous?.query) entries.set(tweet.id, { tweet, query, outcome: previous?.outcome ?? read.outcome })
         }
       } catch (error) {
         if (signal?.aborted) throw error
@@ -228,19 +281,22 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       }
     }
     signal?.throwIfAborted()
-    for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
+    for (const { tweet, query, outcome } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
       signal?.throwIfAborted()
       const authorHandle = normalizeHandle(tweet.author.username)
       if (selfAccounts.some(self => tweet.authorId === self.userId || authorHandle === normalizeHandle(self.handle))) {
         excluded.self++
+        outcome.excluded.self++
         continue
       }
       if (blocked.has(authorHandle)) {
         excluded.blocked++
+        outcome.excluded.blocked++
         continue
       }
       if (seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) {
         excluded.seen++
+        outcome.excluded.seen++
         continue
       }
       const conversationId = tweet.conversationId ?? tweet.id
@@ -254,9 +310,16 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
           ...tweet.inReplyToStatusId ? { parentId: tweet.inReplyToStatusId } : {} },
       }
       const result = await ctx.receive(trigger)
-      if (result === 'filtered') excluded.filtered++
-      else if (result === 'duplicate') excluded.seen++
-      else accepted++
+      if (result === 'filtered') {
+        excluded.filtered++
+        outcome.excluded.filtered++
+      } else if (result === 'duplicate') {
+        excluded.seen++
+        outcome.excluded.seen++
+      } else {
+        accepted++
+        outcome.accepted++
+      }
       seen.add(tweet.id)
       ctx.state.set(seenKey, [...seen].slice(-2048))
     }
@@ -270,13 +333,22 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
     errorMessage = error instanceof XCliError ? error.message : 'X poll failed'
     throw error
   } finally {
+    if (outcomes.size) {
+      const key = sourceRequestLogsKey(X_SOURCE)
+      const logs = ctx.state.get(key) ?? []
+      ctx.state.set(key, logs.map(entry => {
+        const outcome = outcomes.get(entry.id)
+        return outcome ? { ...entry, outcome } : entry
+      }))
+    }
     if (!signal?.aborted) {
       const key = sourcePollRunsKey(X_SOURCE)
       // If intake fails mid-run, count only entries with a known outcome.
       const fetched = accepted + excluded.seen + excluded.self + excluded.blocked + excluded.filtered
       const run: SourcePollRun = {
         id: randomUUID(), at: new Date(startedAt).toISOString(), durationMs: Math.max(0, Date.now() - startedAt),
-        provider: config.readProvider, status, fetched, accepted, excluded, streams,
+        provider: streams.length ? streams.every(stream => stream.provider === streams[0]?.provider) ? streams[0]?.provider : undefined : config.readProvider,
+        status, fetched, accepted, excluded, streams,
         ...(errorMessage !== undefined ? { error: errorMessage } : {}),
       }
       ctx.state.set(key, [run, ...(ctx.state.get(key) ?? [])].slice(0, 30))

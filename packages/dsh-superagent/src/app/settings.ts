@@ -63,6 +63,7 @@ function xAccountFields(settings: SettingsValue): string {
   const config = settings.sources.x?.config
   return JSON.stringify([config?.cli || undefined, config?.proxyUrl || undefined, config?.authTokenRef ?? DEFAULT_X_AUTH_TOKEN_REF,
     config?.ct0Ref ?? DEFAULT_X_CT0_REF, config?.replyMode ?? 'draft', config?.readProvider ?? 'cookie',
+    config?.mentionsProvider, config?.searchProvider, config?.threadProvider,
     config?.accountHandle || undefined, config?.newsliquidTokenRef ?? DEFAULT_X_NEWSLIQUID_TOKEN_REF,
     normalizeNewsLiquidBaseUrl(typeof config?.newsliquidBaseUrl === 'string' ? config.newsliquidBaseUrl : undefined)])
 }

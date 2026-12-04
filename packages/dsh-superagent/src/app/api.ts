@@ -15,7 +15,7 @@ import type { SourceStatusView } from './views/sources.ts'
 import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } from './views/threads.ts'
 import type { TicketListView } from './views/tickets.ts'
 import type { CredentialSource } from '../infra/credentials.ts'
-import type { XAccountProfile, XDraft } from '../sources/x.ts'
+import type { XAccountProfile, XDraft, XProviders } from '../sources/x.ts'
 export type { XAccountProfile, XDraft } from '../sources/x.ts'
 import type { RuntimeConfigSyncResult, VmTemplateSummary, VmView } from './vm-host.ts'
 import type { GithubWebhookMode, RepoVmPolicy } from '../deployment.ts'
@@ -109,6 +109,7 @@ export interface XCredentialView {
   ct0: TelegramCredentialView
   account?: XAccountProfile
   readProvider: 'cookie' | 'newsliquid'
+  providers: XProviders
   newsliquid: XNewsLiquidCredentialView
 }
 
