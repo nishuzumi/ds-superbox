@@ -145,7 +145,7 @@ it('lists a ticket\'s execution environment in its prompt, and says setup is inc
   })
 })
 
-it('registers the built-in Source skills, Feishu only with a Feishu bot, before the team skills', () => {
+it('registers the built-in Source skills, Feishu only with a Feishu bot and X only when enabled, before the team skills', () => {
   withStore(store => {
     const config = { ...defaultPrompts(), skills: { release: 'Tag releases.' } }
     const skills = promptsOf(store).skills(config)
@@ -153,6 +153,15 @@ it('registers the built-in Source skills, Feishu only with a Feishu bot, before 
     expect(skills[1]![1]).toContain('## CLI usage')
     expect(skills[2]![1]).toBe('Tag releases.')
     expect(new Prompts(store, () => 100000, variables, () => false).skills(config).map(([name]) => name)).toEqual(['github', 'release'])
+
+    store.saveSettings({ ...store.settings(), sources: { ...store.settings().sources, x: { enabled: true, config: {} } } })
+    const withX = promptsOf(store).skills(config)
+    expect(withX.map(([name]) => name)).toEqual(['feishu', 'github', 'x', 'release'])
+    expect(withX[2]![1]).toBe(builtInParts()['skill/x'].text)
+    expect(withX[2]![1]).toContain('280 characters')
+
+    const overridden = promptsOf(store).validate({ ...config, overrides: { 'skill/x': { text: 'X, the team way.' } } })
+    expect(promptsOf(store).skills(overridden)).toContainEqual(['x', 'X, the team way.'])
   })
 })
 
