@@ -6,7 +6,7 @@ import { family, record } from '../kv.ts'
 import { XCliError, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRunner, type XTweet } from './x-cli.ts'
 import { parseXCookies } from './x-cookies.ts'
 import type { SourceContext } from './host.ts'
-import { NEWSLIQUID_TOKEN_VALUE, normalizeNewsLiquidBaseUrl, resolveNewsLiquidToken, xNewsLiquidClient } from './x-newsliquid.ts'
+import { isAllowedNewsLiquidBaseUrl, NEWSLIQUID_TOKEN_VALUE, normalizeNewsLiquidBaseUrl, resolveNewsLiquidToken, xNewsLiquidClient } from './x-newsliquid.ts'
 import type { SourceRegistry } from './registry.ts'
 
 export const X_SOURCE = 'x'
@@ -20,7 +20,7 @@ export const XConfigSchema = z.strictObject({
   proxyUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
   readProvider: z.enum(['cookie', 'newsliquid']).default('cookie'),
   newsliquidTokenRef: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_NEWSLIQUID_TOKEN_REF),
-  newsliquidBaseUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+  newsliquidBaseUrl: z.preprocess(blankToUndefined, z.string().trim().refine(isAllowedNewsLiquidBaseUrl, 'NewsLiquid API URL must use HTTPS (or HTTP for localhost) without credentials, query, or fragment').optional()),
   accountHandle: z.preprocess(blankToUndefined, handle.optional()),
   mentions: z.boolean().default(true),
   queries: z.array(z.strictObject({
@@ -138,13 +138,13 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
   const refs = { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }
   const previous = xAccount(ctx.state.get(xAccountKey), refs)
   if (config.readProvider === 'newsliquid') {
-    if (previous || !config.mentions) return previous
     const cookies = await Promise.all([refs.authTokenRef, refs.ct0Ref].map(ref => ctx.resolveCredential?.(ref)))
       .catch(() => { throw new XCliError() })
     if (!cookies.every(Boolean)) {
-      if (config.queries.length) return undefined
+      if (!config.mentions || config.queries.length) return undefined
       throw new XCliError(false, true, 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid')
     }
+    if (previous || !config.mentions) return previous
   }
 
   const account = await runner.whoami(signal)
@@ -163,6 +163,9 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
   }
   const account = await pollIdentity(ctx, config, runner, signal)
   signal?.throwIfAborted()
+  const cookieAccount = config.readProvider === 'newsliquid' && config.accountHandle
+    ? xAccount(ctx.state.get(xAccountKey), config) : undefined
+  const selfAccounts = [account, cookieAccount].filter((item): item is XIdentity => Boolean(item))
   const seen = new Set(ctx.state.get(seenKey) ?? [])
   const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
   const mentions = config.mentions && account ? await runner.mentions(account.handle, signal) : []
@@ -176,7 +179,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
   for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
     signal?.throwIfAborted()
     const authorHandle = normalizeHandle(tweet.author.username)
-    if ((account && (tweet.authorId === account.userId || authorHandle === normalizeHandle(account.handle))) || blocked.has(authorHandle)
+    if (selfAccounts.some(self => tweet.authorId === self.userId || authorHandle === normalizeHandle(self.handle)) || blocked.has(authorHandle)
       || seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) continue
     const conversationId = tweet.conversationId ?? tweet.id
     const channel = { source: X_SOURCE, thread: `x:${conversationId}`, address: { conversationId, replyToTweetId: tweet.id, authorHandle } }

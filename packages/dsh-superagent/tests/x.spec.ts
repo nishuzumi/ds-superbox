@@ -9,7 +9,7 @@ import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import { XCliError, xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
-import { xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
+import { isAllowedNewsLiquidBaseUrl, xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
 import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
 import { xKind } from '../src/x-watch.ts'
 
@@ -455,4 +455,65 @@ else process.exit(2)
     expect(readFileSync(calls, 'utf8')).toBe('whoami --json\nreply --json -- 2 Hello\n')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('enforces HTTPS/loopback-only NewsLiquid URLs without credentials, query, or fragment', async () => {
+  for (const ok of ['https://ai.6551.io', 'https://open.newsliquid.com/v1', 'http://127.0.0.1:8080', 'http://localhost:8080', 'http://[::1]:8080']) {
+    expect(isAllowedNewsLiquidBaseUrl(ok)).toBe(true)
+    expect(XConfigSchema.parse({ newsliquidBaseUrl: ok }).newsliquidBaseUrl).toBe(ok)
+  }
+  const fetchMock = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', fetchMock)
+  for (const bad of ['http://newsliquid.example', 'http://172.31.0.1:3428', 'https://u:p@ai.6551.io', 'https://ai.6551.io?x=1', 'https://ai.6551.io#frag']) {
+    expect(isAllowedNewsLiquidBaseUrl(bad)).toBe(false)
+    expect(() => XConfigSchema.parse({ newsliquidBaseUrl: bad })).toThrow()
+    const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN', newsliquidBaseUrl: bad }, async () => newsToken)
+    await expect(client.search('#router')).rejects.toThrow('Invalid NewsLiquid API URL')
+  }
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it('handles NewsLiquid null empty search results, ignores zero sentinel IDs, and parses user aliases', async () => {
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 200, message: 'success', data: null }))
+    .mockResolvedValueOnce(Response.json({ data: null }))
+    .mockResolvedValueOnce(Response.json({ data: { id: '50', text: 'root', createdAt: '2026-12-01T00:00:00Z',
+      inReplyToStatusId: 0, user: { idStr: '77', username: 'Carol' } } }))
+  vi.stubGlobal('fetch', fetchMock)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => newsToken)
+  expect(await client.search('#empty')).toEqual([])
+  await expect(client.search('#bad')).rejects.toThrow('NewsLiquid returned an API error or invalid response')
+  expect(await client.thread('50')).toEqual([{
+    id: '50', text: 'root', createdAt: '2026-12-01T00:00:00Z', authorId: '77', author: { username: 'Carol' },
+  }])
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+})
+
+it('filters dual-account cookie replies, ignores stale cached identity after cookie removal, and forwards thread abort signal', async () => {
+  const { ctx, config, receive, triggers } = fixture({ readProvider: 'newsliquid', cli: '/nonexistent/twitter', accountHandle: '@NewsBot',
+    queries: [{ query: '#router' }] })
+  ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : undefined
+  ctx.state.set(xAccountKey, { refs: { authTokenRef: 'X_AUTH_TOKEN', ct0Ref: 'X_CT0' },
+    account: { handle: 'SupportBot', userId: '30', isBlueVerified: false, maxReplyLength: 280, checkedAt: new Date().toISOString() } })
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    const body = JSON.parse(String(init!.body))
+    if (String(url).endsWith('twitter_user_info')) return Response.json({ data: newsUser })
+    if (body.mentionUser === 'NewsBot') return Response.json({ data: [newsPost('2'), { ...newsPost('6'), userScreenName: 'SupportBot', userIdStr: '30' }] })
+    return Response.json({ data: [{ ...newsPost('7'), userScreenName: 'other', userIdStr: '30' }] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  await pollX(ctx, config, runnerFor(ctx, config))
+  expect(receive.mock.calls.map(([trigger]) => trigger.id)).toEqual(['x:2'])
+
+  const stale = fixture({ readProvider: 'newsliquid', cli: '/nonexistent/twitter' })
+  stale.ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : undefined
+  stale.ctx.state.set(xAccountKey, { refs: { authTokenRef: 'X_AUTH_TOKEN', ct0Ref: 'X_CT0' },
+    account: { handle: 'RemovedBot', userId: '40', isBlueVerified: false, maxReplyLength: 280, checkedAt: new Date().toISOString() } })
+  await expect(pollX(stale.ctx, stale.config, runnerFor(stale.ctx, stale.config))).rejects.toMatchObject({ missingCredentials: true })
+
+  const controller = new AbortController()
+  controller.abort()
+  const kind = xKind(() => ctx, () => xReplies(ctx, () => true))
+  await expect(kind.threadContext!.read({ signal: controller.signal } as never, triggers.get('x:2')!, 'thread', undefined, config))
+    .rejects.toMatchObject({ name: 'AbortError' })
 })

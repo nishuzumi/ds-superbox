@@ -533,9 +533,10 @@ function xCredentialRoutes(runtime: HttpHost) {
       throw new RouteError(502, 'X account verification failed. Check the cookies and X connection.')
     }
   }
-  function assertCurrent(refs: XConfig) {
+  function assertCurrent(refs: XConfig, mutating = false) {
     const current = config()
-    if (current.authTokenRef !== refs.authTokenRef || current.ct0Ref !== refs.ct0Ref) {
+    if (current.authTokenRef !== refs.authTokenRef || current.ct0Ref !== refs.ct0Ref
+      || (mutating && (refs.authTokenRef === current.newsliquidTokenRef || refs.ct0Ref === current.newsliquidTokenRef))) {
       throw new RouteError(409, 'X credential references changed. Try again.')
     }
   }
@@ -549,6 +550,9 @@ function xCredentialRoutes(runtime: HttpHost) {
       assertCurrent(current)
       store.set(xAccountKey, { refs, account })
     } else {
+      if (refs.authTokenRef === current.newsliquidTokenRef || refs.ct0Ref === current.newsliquidTokenRef) {
+        throw new RouteError(409, 'Use separate credential references for X cookies and NewsLiquid')
+      }
       const writable = method === 'delete'
         ? slots.filter(slot => slot.configured && slot.source === 'file' && slot.writable)
         : slots.filter(slot => slot.writable)
@@ -562,7 +566,7 @@ function xCredentialRoutes(runtime: HttpHost) {
         if (writable.length !== 2) throw new RouteError(409, 'Both X credential references must be writable in DSH')
         account = await verify(current, async ref => ref === refs.authTokenRef ? method.authToken : method.ct0)
       }
-      assertCurrent(current)
+      assertCurrent(current, true)
       const original = await Promise.all(writable.map(slot => slot.source === 'file' ? credentials.resolve(slot.ref) : undefined))
       let changed = 0
       try {
@@ -571,7 +575,7 @@ function xCredentialRoutes(runtime: HttpHost) {
           if (method !== 'delete') await credentials.set(slot.ref, slot.ref === refs.authTokenRef ? method.authToken : method.ct0)
           else await credentials.unset(slot.ref)
         }
-        assertCurrent(current)
+        assertCurrent(current, true)
         if (account) store.set(xAccountKey, { refs, account })
         else store.delete(xAccountKey)
       } catch (error) {

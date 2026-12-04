@@ -1,4 +1,4 @@
-/** X Source account: a first-layer login status bar and the second-layer login dialog (3-step guide, cURL/Cookie paste or two write-only fields). */
+/** X Source credentials: a first-layer two-row status bar (Cookie account for replies, NewsLiquid for search & read) and their second-layer dialogs. */
 import { useRef, useState } from 'react'
 import type { XCredentialView } from '../app/api.ts'
 import { parseXCookies } from '../sources/x-cookies.ts'
@@ -6,9 +6,13 @@ import { usePoll } from './api.ts'
 import { Button, Input, Modal, SegmentedControl, Tag, TextArea } from './controls.tsx'
 import { usePanel, usePanelData } from './provider.tsx'
 import { errorText } from './text.ts'
-import { ConfirmButton, Hint } from './widgets.tsx'
+import { ConfirmButton, Hint, KeyValues } from './widgets.tsx'
 
 type Mode = 'paste' | 'manual'
+/** Mirrors the server's `NEWSLIQUID_TOKEN_VALUE` (`src/sources/x-newsliquid.ts`, not importable here: it pulls in Node modules). */
+const NEWSLIQUID_TOKEN = /^[\x21-\x7e]{8,512}$/
+const NEWSLIQUID_TOKEN_URL = 'https://app.newsliquid.com/mcp'
+const hostOf = (url: string): string => { try { return new URL(url).host } catch { return url } }
 /** Live detection mirroring the server's cookie parser (`src/sources/x-cookies.ts`). Never echoes values. */
 export const xCookiePresence = (raw: string): { authToken: boolean; ct0: boolean } => {
   const parsed = parseXCookies(raw)
@@ -89,22 +93,78 @@ function XLoginDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
   </Modal>
 }
 
-/** First-layer bar on the X Source page: who is logged in and the detected reply limit; inputs live in the dialog. */
-export function XAccountBar() {
+function XNewsLiquidDialog({ open, target, onClose, onDone }: {
+  open: boolean; target: { baseUrl: string; ref: string }; onClose: () => void; onDone: () => Promise<void>
+}) {
+  const { t, call, notify } = usePanel()
+  const [token, setToken] = useState('')
+  const [show, setShow] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const [error, setError] = useState<string>()
+  const value = token.trim()
+  const ready = NEWSLIQUID_TOKEN.test(value)
+  const reset = () => { setToken(''); setShow(false); setError(undefined) }
+  const close = () => { if (busyRef.current) return; reset(); onClose() }
+  const submit = async () => {
+    if (!ready || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(undefined)
+    try {
+      await call('PUT credentials/x/newsliquid', { body: { token: value } })
+      reset()
+      onClose()
+      notify(t('xNewsLiquid.savedToast'))
+      await onDone()
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+  return <Modal open={open} onClose={close} title={t('xNewsLiquid.title')} closeLabel={t('close')} className="dt-x-login-modal"
+    footer={<>
+      <Button variant="ghost" disabled={busy} onClick={close}>{t('cancel')}</Button>
+      <Button variant="primary" disabled={!ready || busy} onClick={() => { void submit() }}>{t('xNewsLiquid.submit')}</Button>
+    </>}>
+    <div className="dt-x-login" data-x-newsliquid-dialog="">
+      <ol className="dt-x-login-steps" data-x-newsliquid-steps="">
+        <li>{t('xNewsLiquid.step1')} <a className="dt-inline-link" href={NEWSLIQUID_TOKEN_URL} target="_blank"
+          rel="noopener noreferrer">{NEWSLIQUID_TOKEN_URL}</a></li>
+        <li>{t('xNewsLiquid.step2')}</li>
+      </ol>
+      <KeyValues rows={[[t('xNewsLiquid.endpoint'), <code className="dt-code">{target.baseUrl}</code>],
+        [t('xNewsLiquid.ref'), <code className="dt-code">{target.ref}</code>]]} />
+      <label className="dt-field"><span className="dt-field-head">{t('xNewsLiquid.tokenLabel')}</span>
+        <Input type={show ? 'text' : 'password'} value={token} disabled={busy} autoComplete="off" spellCheck={false}
+          aria-label={t('xNewsLiquid.tokenLabel')} onChange={event => { setToken(event.target.value); if (error) setError(undefined) }}
+          suffix={<button type="button" className="dt-input-btn" disabled={busy} onClick={() => setShow(!show)}>
+            {t(show ? 'telegramTokenHide' : 'telegramTokenShow')}</button>} /></label>
+      {value && !ready ? <p className="dt-error" data-x-newsliquid-invalid="">{t('xNewsLiquid.invalid')}</p>
+        : <Hint>{t('xLogin.storeHint')}</Hint>}
+      {error && <p className="dt-error" role="alert">{error}</p>}
+    </div>
+  </Modal>
+}
+
+/** First-layer bar on the X Source page: the Cookie account (replies; also reads unless NewsLiquid does) and the NewsLiquid reader. Inputs live in dialogs. */
+export function XAccountBar({ revision }: { revision?: number } = {}) {
   const { t, call, notify } = usePanel()
   const { reload: reloadPanel } = usePanelData()
-  const { data, error, reload } = usePoll(() => call('GET credentials/x'), [call], 15000, 'credentials:x')
-  const [open, setOpen] = useState(false)
+  const { data, error, reload } = usePoll(() => call('GET credentials/x'), [call, revision], 15000, 'credentials:x')
+  const [open, setOpen] = useState<'cookie' | 'newsliquid'>()
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const refresh = async () => { await Promise.all([reload(), reloadPanel().catch(() => {})]) }
-  const verify = async () => {
+  const verify = async (route: 'POST credentials/x/verify' | 'POST credentials/x/newsliquid/verify', done: string) => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     try {
-      await call('POST credentials/x/verify')
-      notify(t('xLogin.verifiedToast'))
+      await call(route)
+      notify(done)
     } catch (failure) {
       notify(errorText(failure))
     } finally {
@@ -113,31 +173,61 @@ export function XAccountBar() {
       setBusy(false)
     }
   }
-  if (!data) return error ? <p className="dt-error">{errorText(error)}</p> : <div className="dt-x-account" aria-busy="true" />
+  if (!data) return error ? <p className="dt-error">{errorText(error)}</p> : <div className="dt-x-creds" aria-busy="true" />
   const view: XCredentialView = data
   const { account } = view
   const state = account ? 'account' : view.configured ? 'configured' : 'none'
   const canWrite = view.authToken.writable && view.ct0.writable
   const canClear = [view.authToken, view.ct0].some(slot => slot.configured && slot.source === 'file' && slot.writable)
-  const change = <Button variant={state === 'none' ? 'primary' : 'ghost'} size="sm" disabled={busy || !canWrite} onClick={() => setOpen(true)}>
+  const change = <Button variant={state === 'none' ? 'primary' : 'ghost'} size="sm" disabled={busy || !canWrite} onClick={() => setOpen('cookie')}>
     {t(state === 'none' ? 'xLogin.login' : 'xLogin.change')}</Button>
-  return <section className="dt-x-account" data-x-account={state}>
-    <div className="dt-x-account-main">
-      {account ? <>
-        <span className="dt-x-account-handle">@{account.handle}</span>
-        <span className="dt-x-account-id">{t('xLogin.userId', { id: account.userId })}</span>
-        <span data-x-limit={account.maxReplyLength}><Tag tone={account.isBlueVerified ? 'info' : 'neutral'}>
-          {t(account.isBlueVerified ? 'xLogin.premium' : 'xLogin.standard', { limit: account.maxReplyLength.toLocaleString('en-US') })}</Tag></span>
-      </> : <span className="dt-x-account-status">{t(state === 'configured' ? 'xLogin.configured' : 'xLogin.none')}</span>}
-    </div>
-    <div className="dt-x-account-actions">
-      {state !== 'none' && <Button variant={account ? 'ghost' : 'primary'} size="sm" disabled={busy} onClick={() => { void verify() }}>
-        {t(account ? 'xLogin.recheck' : 'xLogin.verify')}</Button>}
-      {change}
-      {state !== 'none' && canClear && <ConfirmButton label={t('xLogin.logout')} title={t('xLogin.logoutTitle')}
-        message={t('xLogin.logoutMessage')} onConfirm={async () => { await call('DELETE credentials/x'); notify(t('xLogin.loggedOutToast')); await refresh() }} />}
-    </div>
-    {state !== 'none' && !canClear && <Hint>{t('xLogin.envReadonly', { refs: `${view.authToken.ref} / ${view.ct0.ref}` })}</Hint>}
-    <XLoginDialog open={open} onClose={() => setOpen(false)} onDone={refresh} />
-  </section>
+  const nl = view.newsliquid
+  const nlState = !nl.configured ? 'none' : nl.verifiedAt ? 'verified' : 'configured'
+  const nlActive = view.readProvider === 'newsliquid'
+  const nlCanClear = nl.configured && nl.source === 'file' && nl.writable
+  return <div className="dt-x-creds">
+    <section className="dt-x-account" data-x-account={state}>
+      <div className="dt-x-account-main">
+        {account ? <>
+          <span className="dt-x-account-handle">@{account.handle}</span>
+          <span className="dt-x-account-id">{t('xLogin.userId', { id: account.userId })}</span>
+          <span data-x-limit={account.maxReplyLength}><Tag tone={account.isBlueVerified ? 'info' : 'neutral'}>
+            {t(account.isBlueVerified ? 'xLogin.premium' : 'xLogin.standard', { limit: account.maxReplyLength.toLocaleString('en-US') })}</Tag></span>
+        </> : <span className="dt-x-account-status">{t(state === 'configured' ? 'xLogin.configured' : 'xLogin.none')}</span>}
+        {nlActive && <span data-x-role="reply"><Tag tone="quiet" title={t('xNewsLiquid.replyRoleTitle')}>{t('xNewsLiquid.replyRole')}</Tag></span>}
+      </div>
+      <div className="dt-x-account-actions">
+        {state !== 'none' && <Button variant={account ? 'ghost' : 'primary'} size="sm" disabled={busy}
+          onClick={() => { void verify('POST credentials/x/verify', t('xLogin.verifiedToast')) }}>
+          {t(account ? 'xLogin.recheck' : 'xLogin.verify')}</Button>}
+        {change}
+        {state !== 'none' && canClear && <ConfirmButton label={t('xLogin.logout')} title={t('xLogin.logoutTitle')}
+          message={t('xLogin.logoutMessage')} onConfirm={async () => { await call('DELETE credentials/x'); notify(t('xLogin.loggedOutToast')); await refresh() }} />}
+      </div>
+      {state !== 'none' && !canClear && <Hint>{t('xLogin.envReadonly', { refs: `${view.authToken.ref} / ${view.ct0.ref}` })}</Hint>}
+    </section>
+    <section className="dt-x-account" data-x-newsliquid={nlState}>
+      <div className="dt-x-account-main">
+        <span className={nlState === 'verified' ? 'dt-x-account-handle' : 'dt-x-account-status'}>{t(`xNewsLiquid.${nlState}`)}</span>
+        <span className="dt-x-account-id" title={nl.baseUrl}>{hostOf(nl.baseUrl)}</span>
+        <span data-x-role={nlActive ? 'read' : 'idle'}>{nlActive ? <Tag tone="info">{t('xNewsLiquid.active')}</Tag>
+          : <Tag tone="quiet" title={t('xNewsLiquid.idleTitle')}>{t('xNewsLiquid.idle')}</Tag>}</span>
+      </div>
+      <div className="dt-x-account-actions">
+        {nlState === 'none' ? <Button variant={nlActive ? 'primary' : 'ghost'} size="sm" disabled={busy || !nl.writable}
+          onClick={() => setOpen('newsliquid')}>{t('xNewsLiquid.configure')}</Button> : <>
+          <Button variant={nlState === 'configured' && nlActive ? 'primary' : 'ghost'} size="sm" disabled={busy}
+            onClick={() => { void verify('POST credentials/x/newsliquid/verify', t('xNewsLiquid.verifiedToast')) }}>
+            {t(nlState === 'verified' ? 'xNewsLiquid.recheck' : 'xNewsLiquid.verify')}</Button>
+          {nl.writable && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setOpen('newsliquid')}>{t('xNewsLiquid.change')}</Button>}
+          {nlCanClear && <ConfirmButton label={t('xNewsLiquid.clear')} title={t('xNewsLiquid.clearTitle')}
+            message={t('xNewsLiquid.clearMessage', { ref: nl.ref })}
+            onConfirm={async () => { await call('DELETE credentials/x/newsliquid'); notify(t('xNewsLiquid.clearedToast')); await refresh() }} />}
+        </>}
+      </div>
+      {nl.configured && !nlCanClear && <Hint>{t('xNewsLiquid.envReadonly', { ref: nl.ref })}</Hint>}
+    </section>
+    <XLoginDialog open={open === 'cookie'} onClose={() => setOpen(undefined)} onDone={refresh} />
+    <XNewsLiquidDialog open={open === 'newsliquid'} target={nl} onClose={() => setOpen(undefined)} onDone={refresh} />
+  </div>
 }

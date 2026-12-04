@@ -182,6 +182,74 @@ it('verifies environment-provided X cookies but cannot log them out', async () =
   expect(button(bar(), zh['xLogin.logout'])).toBeUndefined()
 })
 
+const nlRow = () => document.querySelector<HTMLElement>('[data-x-newsliquid]')!
+
+it('sets up NewsLiquid from its dialog, re-verifies and clears it, never echoing the token', async () => {
+  installX()
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, x: { enabled: false, config: { readProvider: 'newsliquid' } } } }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  expect(nlRow().dataset.xNewsliquid).toBe('none')
+  expect(document.querySelector('.dt-x-creds')!.querySelectorAll('input, textarea')).toHaveLength(0)
+  expect(nlRow().querySelector('.dt-x-account-id')?.textContent).toBe('ai.6551.io')
+  expect(nlRow().querySelector('[data-x-role="read"]')?.textContent).toBe(zh['xNewsLiquid.active'])
+  expect(bar().querySelector('[data-x-role="reply"]')?.textContent).toBe(zh['xNewsLiquid.replyRole'])
+
+  await click(button(nlRow(), zh['xNewsLiquid.configure']))
+  expect(all('[data-x-newsliquid-steps] > li')).toHaveLength(2)
+  expect(dialog().querySelector('a')?.getAttribute('href')).toBe('https://app.newsliquid.com/mcp')
+  expect(dialog().querySelector('.dt-kv')?.textContent).toContain('https://ai.6551.io')
+  expect(dialog().querySelector('.dt-kv')?.textContent).toContain('OPENNEWS_TOKEN')
+  const input = dialog().querySelector('input')!
+  expect(input.type).toBe('password')
+  const submit = () => button(dialog(), zh['xNewsLiquid.submit'])
+  expect(submit().disabled).toBe(true)
+  await type(input, 'nl secret')
+  expect(dialog().querySelector('[data-x-newsliquid-invalid]')?.textContent).toBe(zh['xNewsLiquid.invalid'])
+  expect(submit().disabled).toBe(true)
+  await type(input, ' nlSecret42 ')
+  expect(dialog().querySelector('[data-x-newsliquid-invalid]')).toBeNull()
+
+  server.xNewsLiquidRefusal = { status: 502, error: 'NewsLiquid token verification failed' }
+  await click(submit())
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('NewsLiquid token verification failed')
+  expect(server.xNewsLiquid).toBeUndefined()
+  await click(submit())
+  expect(server.requests.filter(request => request.path === 'credentials/x/newsliquid' && request.method === 'PUT').at(-1)?.body)
+    .toEqual({ token: 'nlSecret42' })
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.querySelector('.dt-toast')?.textContent).toBe(zh['xNewsLiquid.savedToast'])
+  expect(nlRow().dataset.xNewsliquid).toBe('verified')
+  expect(nlRow().textContent).toContain(zh['xNewsLiquid.verified'])
+  expect(document.querySelector('.dt-x-creds')!.textContent).not.toContain('nlSecret42')
+
+  await click(button(nlRow(), zh['xNewsLiquid.recheck']))
+  expect(server.requests.some(request => request.path === 'credentials/x/newsliquid/verify' && request.method === 'POST')).toBe(true)
+  await click(button(nlRow(), zh['xNewsLiquid.clear']))
+  await click(button(dialog(), zh.confirm))
+  expect(server.xNewsLiquid).toBeUndefined()
+  expect(nlRow().dataset.xNewsliquid).toBe('none')
+})
+
+it('verifies an environment-provided NewsLiquid token but cannot replace or clear it, and marks it idle while cookies read', async () => {
+  installX()
+  server.xNewsLiquid = { ref: 'OPENNEWS_TOKEN', baseUrl: 'https://old.example', verifiedAt: '2026-12-03T10:00:00.000Z', source: 'env' }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  expect(nlRow().dataset.xNewsliquid).toBe('configured')
+  expect(nlRow().querySelector('[data-x-role="idle"]')?.textContent).toBe(zh['xNewsLiquid.idle'])
+  expect(bar().querySelector('[data-x-role]')).toBeNull()
+  expect(button(nlRow(), zh['xNewsLiquid.change'])).toBeUndefined()
+  expect(button(nlRow(), zh['xNewsLiquid.clear'])).toBeUndefined()
+  expect(nlRow().querySelector('.dt-hint')?.textContent).toContain('OPENNEWS_TOKEN')
+  await click(button(nlRow(), zh['xNewsLiquid.verify']))
+  expect(nlRow().dataset.xNewsliquid).toBe('verified')
+  expect(document.querySelector('.dt-toast')?.textContent).toBe(zh['xNewsLiquid.verifiedToast'])
+  expect(button(nlRow(), zh['xNewsLiquid.clear'])).toBeUndefined()
+})
+
 it('sizes reply drafts to the logged-in account limit', async () => {
   xTask()
   const text = 'a'.repeat(296)

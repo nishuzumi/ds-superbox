@@ -556,7 +556,10 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-x-draft-count[data-over] { color: var(--dsw-alias-state-error-primary); }
 .dt-x-draft-over { font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 .dt-x-draft-actions { display: inline-flex; gap: 8px; margin-left: auto; }
-.dt-x-account { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 52px; margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
+.dt-x-creds { box-sizing: border-box; display: flex; flex-direction: column; margin-bottom: 12px; border-radius: 8px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
+.dt-x-creds[aria-busy='true'] { min-height: 105px; }
+.dt-x-account { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 52px; padding: 10px 12px; }
+.dt-x-account + .dt-x-account { border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .dt-x-account-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; font-size: 13px; }
 .dt-x-account-handle { font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dt-x-account-id { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-caption); white-space: nowrap; }

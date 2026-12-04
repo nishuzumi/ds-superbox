@@ -3,12 +3,19 @@ import { XCliError, type XIdentity, type XTweet } from './x-cli.ts'
 
 export const DEFAULT_NEWSLIQUID_BASE_URL = 'https://ai.6551.io'
 export const NEWSLIQUID_TOKEN_VALUE = /^[\x21-\x7e]{8,512}$/
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+export function isAllowedNewsLiquidBaseUrl(raw: string): boolean {
+  const url = URL.parse(raw.trim())
+  if (!url || url.username || url.password || url.search || url.hash) return false
+  if (url.protocol === 'https:') return true
+  return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
+}
 export const normalizeNewsLiquidBaseUrl = (raw?: string): string => (raw?.trim() || DEFAULT_NEWSLIQUID_BASE_URL).replace(/\/+$/, '')
 
 type Config = { newsliquidTokenRef: string; newsliquidBaseUrl?: string }
 type Resolve = (ref: string) => Promise<string | undefined>
 const HANDLE = /^@?[A-Za-z0-9_]{1,15}$/
-const ID = /^\d+$/
+const ID = /^[1-9]\d*$/
 const invalidData = () => new XCliError(false, false, 'NewsLiquid returned invalid X data')
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -37,7 +44,7 @@ function rateLimitMarker(value: unknown): boolean {
 function idOf(...values: unknown[]): string | undefined {
   for (const value of values) {
     if (typeof value === 'string' && ID.test(value)) return value
-    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value)
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
   }
   return undefined
 }
@@ -62,11 +69,11 @@ function tweetOf(data: unknown, token: string): XTweet {
   const text = typeof tweet.text === 'string' ? tweet.text : tweet.fullText
   const createdAt = [tweet.createdAtISO, tweet.createdAt].find((value): value is string =>
     typeof value === 'string' && Number.isFinite(Date.parse(value)))
-  const username = safeHandle(token, tweet.userScreenName, tweet.screenName, author?.screenName, author?.username, user?.screenName)
+  const username = safeHandle(token, tweet.userScreenName, tweet.screenName, author?.screenName, author?.username, user?.screenName, user?.username)
   if (!id || !username || !createdAt || typeof text !== 'string' || id.includes(token) || createdAt.includes(token)) throw invalidData()
   const conversationId = idOf(tweet.conversationIdStr, tweet.conversationId)
-  const inReplyToStatusId = idOf(tweet.inReplyToStatusId, tweet.replyToStatusId, parent?.idStr, parent?.id, parent?.twId)
-  const authorId = idOf(tweet.userIdStr, tweet.userId, author?.id)
+  const inReplyToStatusId = idOf(tweet.inReplyToStatusIdStr, tweet.inReplyToStatusId, tweet.replyToStatusId, parent?.idStr, parent?.id, parent?.twId)
+  const authorId = idOf(tweet.userIdStr, tweet.userId, author?.id, user?.idStr, user?.id)
   return {
     id, createdAt, author: { username }, text: text.replaceAll(token, '[redacted]'.includes(token) ? '█' : '[redacted]'),
     ...conversationId && !conversationId.includes(token) ? { conversationId } : {},
@@ -77,7 +84,8 @@ function tweetOf(data: unknown, token: string): XTweet {
 
 export function xNewsLiquidClient(config: Config, resolve: Resolve) {
   const baseUrl = normalizeNewsLiquidBaseUrl(config.newsliquidBaseUrl)
-  async function request(endpoint: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  async function request(endpoint: string, body: Record<string, unknown>, signal?: AbortSignal, allowEmptyNullData = false) {
+    if (!isAllowedNewsLiquidBaseUrl(baseUrl)) throw new XCliError(false, false, 'Invalid NewsLiquid API URL')
     const token = await resolveNewsLiquidToken(config.newsliquidTokenRef, resolve)
     const timeout = AbortSignal.timeout(30_000)
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -103,7 +111,9 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
       throw new XCliError(false, false, 'NewsLiquid rejected the API token')
     }
     if (!response.ok) throw new XCliError(false, false, 'NewsLiquid request failed')
-    if (!packet || packet.success === false || packet.ok === false || packet.error || packet.data == null || /^[45]\d\d$/.test(statusText)) {
+    const explicitSuccess = packet?.code === 0 || packet?.code === 200 || packet?.success === true || packet?.ok === true
+    const missingData = packet?.data === undefined || (packet.data === null && !(allowEmptyNullData && explicitSuccess))
+    if (!packet || packet.success === false || packet.ok === false || packet.error || missingData || /^[45]\d\d$/.test(statusText)) {
       throw new XCliError(false, false, 'NewsLiquid returned an API error or invalid response')
     }
     return { data: packet.data, token }
@@ -120,7 +130,8 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
   }
 
   async function search(filters: Record<string, unknown>, signal?: AbortSignal): Promise<XTweet[]> {
-    const { data, token } = await request('twitter_search', { ...filters, product: 'Latest', maxResults: 20 }, signal)
+    const { data, token } = await request('twitter_search', { ...filters, product: 'Latest', maxResults: 20 }, signal, true)
+    if (data === null) return []
     if (!Array.isArray(data)) throw invalidData()
     return data.map(item => tweetOf(item, token))
   }

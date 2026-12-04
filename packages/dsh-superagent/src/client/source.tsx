@@ -1302,7 +1302,7 @@ function SourceDetail({ source, status, tab, onSaved }: {
     <SourceHealthStrip source={source} status={status} />
     <SegmentedControl className="dt-source-tabs" label={localized(t, source.title)} options={tabs} value={tab}
       onChange={next => navigate(sourceRoute(source.id, next), true)} />
-    <div hidden={tab !== 'config'}>{source.id === 'x' && source.installed && <XAccountBar />}<SourceCard source={source} onSaved={onSaved} />
+    <div hidden={tab !== 'config'}>{source.id === 'x' && source.installed && <XAccountBar revision={source.revision} />}<SourceCard source={source} onSaved={onSaved} />
       {source.id === 'x' && <section className="dt-x-pending" data-x-pending-drafts="">
         <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>
         <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} />

@@ -142,6 +142,8 @@ export interface PanelServer {
   xNewsLiquid?: { ref: string; baseUrl: string; verifiedAt: string; source: CredentialSource }
   /** Refusal the next `POST x/drafts/:id/send` answers with, then cleared. */
   xSendRefusal?: { status: 409 | 429; error: string }
+  /** Refusal the next `PUT credentials/x/newsliquid` answers with (e.g. the upstream verification failing), then cleared. */
+  xNewsLiquidRefusal?: { status: 400 | 502; error: string }
 }
 export let server: PanelServer
 
@@ -466,7 +468,8 @@ function describeFakeXCredential(): XCredentialView {
     : { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
   return { configured: status.configured, authToken: { ref: authTokenRef, ...status }, ct0: { ref: ct0Ref, ...status },
     ...(xAccount ? { account: xAccount } : {}), readProvider,
-    newsliquid: { ...target, configured: Boolean(token), writable: !token || token.source === 'file',
+    newsliquid: { ...target, configured: Boolean(token),
+      writable: target.ref !== authTokenRef && target.ref !== ct0Ref && (!token || token.source === 'file'),
       ...(token ? { source: token.source } : {}), ...(verified ? { verifiedAt: verified.verifiedAt } : {}) } }
 }
 
@@ -522,6 +525,8 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   } },
   'PUT credentials/x/newsliquid': { body: true, answer: ({ body }) => {
     if (!XNewsLiquidTokenInput.safeParse(body).success) return refuse(400, 'Invalid NewsLiquid API token format')
+    const refusal = server.xNewsLiquidRefusal
+    if (refusal) { server.xNewsLiquidRefusal = undefined; return refuse(refusal.status, refusal.error) }
     const { newsliquid: { ref, baseUrl, writable } } = describeFakeXCredential()
     if (!writable) return refuse(409, 'The NewsLiquid token is read-only')
     server.xNewsLiquid = { ref, baseUrl, verifiedAt: new Date().toISOString(), source: 'file' }

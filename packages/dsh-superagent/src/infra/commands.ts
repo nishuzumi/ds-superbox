@@ -66,7 +66,7 @@ export class Commands {
   constructor(
     private readonly resolved: () => Deployment,
     private readonly environment: Record<string, string | undefined>,
-    private readonly signal: AbortSignal,
+    readonly signal: AbortSignal,
     private readonly repoOverride?: string,
   ) {}
   get deployment(): Deployment { return this.resolved() }

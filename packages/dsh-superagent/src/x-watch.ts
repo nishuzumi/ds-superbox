@@ -21,8 +21,8 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
         hint: { zh: '选择如何读取提及、搜索结果和推文串。发送回复始终使用 Cookie。',
           en: 'Choose how to read mentions, search results, and threads. Sending replies always uses cookies.' },
         options: [
-          { value: 'cookie', label: { zh: 'Cookie（twitter-cli）', en: 'Cookies (twitter-cli)' } },
-          { value: 'newsliquid', label: { zh: 'NewsLiquid（6551）', en: 'NewsLiquid (6551)' } },
+          { value: 'cookie', label: { zh: 'Cookie', en: 'Cookies' } },
+          { value: 'newsliquid', label: { zh: 'NewsLiquid', en: 'NewsLiquid' } },
         ] },
       { key: 'mentions', type: 'switch', label: { zh: '接收提及', en: 'Receive mentions' },
         hint: { zh: '打开后，别人在 X 上直接 @ 机器人账号的推文都会收到。', en: 'Receive X posts that directly mention the bot account.' } },
@@ -83,7 +83,7 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
         let messages = cache.find(item => item.id === id && now - item.at < 300_000
           && (newsliquid ? xNewsLiquidStatus(item.newsliquid, config) : !item.newsliquid))?.messages
         if (!messages) {
-          messages = (await runnerFor(ctx, config).thread(id)).slice(0, 40).map(tweet => ({
+          messages = (await runnerFor(ctx, config).thread(id, _commands?.signal)).slice(0, 40).map(tweet => ({
             id: tweet.id, from: tweet.author.username, at: new Date(tweet.createdAt).toISOString(), text: tweet.text.slice(0, 4000),
             url: tweetUrl(tweet.author.username, tweet.id), ...tweet.inReplyToStatusId ? { reply_to: tweet.inReplyToStatusId } : {},
           }))
