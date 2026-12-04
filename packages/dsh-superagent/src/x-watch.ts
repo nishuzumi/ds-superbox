@@ -6,7 +6,7 @@ import { XCliError } from './sources/x-cli.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
-import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xReplies, type XConfig, type XReplies } from './sources/x.ts'
+import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SEARCH_INTERVAL_MS, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xReplies, type XConfig, type XReplies } from './sources/x.ts'
 
 const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[]; newsliquid?: { ref: string; baseUrl: string } }[]>('x-thread-context')
 
@@ -157,7 +157,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
         const poll = new AbortController()
         activeAbort = poll
         try {
-          await pollX(ctx, config, runnerFor(ctx, config), AbortSignal.any([signal, poll.signal]))
+          await pollX(ctx, config, runnerFor(ctx, config), AbortSignal.any([signal, poll.signal]), X_SEARCH_INTERVAL_MS)
           failures = rateFailures = 0
           readyOnce = true
           ctx.report(X_SOURCE, health('ready', 'xPollingActive'))

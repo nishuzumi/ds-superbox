@@ -7,7 +7,8 @@ import type { SourceKind } from '../src/sources/kind.ts'
 import { githubKind } from '../src/sources/github.ts'
 import { telegramKind } from '../src/sources/telegram.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at, openSource } from './fixtures/panel.tsx'
-import { server, problemOf, droppedReply } from './fixtures/panel-server.ts'
+import { server, problemOf, droppedReply, actor } from './fixtures/panel-server.ts'
+import type { SourceStatusRow } from '../src/client/api.ts'
 
 usePanel()
 const runtimeTab = () => click(document.querySelector<HTMLElement>('.dt-source-tabs [role="tab"]:last-child')!)
@@ -315,6 +316,80 @@ it('takes no space for messages that were all sent, and says so when a Source ha
   await runtimeTab()
   await click(find(zh.sourceTab_config, '.dt-source-tabs [role="tab"]'))
   expect(field<HTMLInputElement>(zh.githubTokenLabel).value).toBe('draft-token-value')
+})
+
+type PollRun = SourceStatusRow['activity'][number]
+const pollRun = (id: string, status: PollRun['status'], fields: Partial<PollRun> = {}): PollRun => ({ id, at: '2026-09-23T00:00:00Z',
+  durationMs: 100, status, fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, streams: [], ...fields })
+it('lists the latest polls with what each fetched, accepted and excluded, five at a time, without counting them on the tab', async () => {
+  server.sourceActivity = { feishu: [
+    pollRun('r1', 'ok', { provider: 'newsliquid', durationMs: 320, fetched: 20, accepted: 5, excluded: { seen: 14, self: 1, blocked: 0, filtered: 0 },
+      streams: [{ stream: 'mentions', label: '@SuperBoxAgent', ok: true, fetched: 0 }, { stream: 'queries', label: 'magpie', ok: true, fetched: 20 }] }),
+    pollRun('r2', 'partial', { provider: 'cookie', durationMs: 1234, fetched: 3, accepted: 1, excluded: { seen: 0, self: 0, blocked: 1, filtered: 1 },
+      streams: [{ stream: 'mentions', label: '@SuperBoxAgent', ok: true, fetched: 3 },
+        { stream: 'queries', label: 'magpie', ok: false, fetched: 0, error: 'rate limited' }] }),
+    pollRun('r3', 'error', { error: 'X cookies expired' }),
+    ...['r4', 'r5', 'r6', 'r7'].map(id => pollRun(id, 'ok'))] }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('feishu')
+  // Polls are routine; only filtered Triggers and unsent messages count on the tab.
+  expect(document.querySelector('.dt-source-tabs [role="tab"]:last-child')?.textContent).toBe(zh.sourceTab_runtime)
+  await runtimeTab()
+  const runtime = document.querySelector('[data-source-runtime="feishu"]')!
+  expect(runtime.textContent).not.toContain(zh.sourceRuntimeEmpty)
+  expect(runtime.querySelector('[data-poll-summary]')?.textContent).toBe('成功 5 · 部分成功 1 · 失败 1 · 搜到 23 · 有效 6 · 排除 17')
+  const run = (id: string) => runtime.querySelector(`[data-poll-run="${id}"]`)!
+  expect(all('[data-poll-run]').map(row => row.getAttribute('data-poll-run'))).toEqual(['r1', 'r2', 'r3', 'r4', 'r5'])
+  expect([...run('r1').querySelectorAll('.dt-tag')].map(tag => tag.textContent)).toEqual(['成功', 'NewsLiquid'])
+  expect(run('r1').querySelector('[data-poll-counts]')?.textContent).toBe('搜到 20 · 有效 5 · 排除 15（重复 14 · 自身 1）')
+  expect(run('r1').querySelector('[data-poll-duration]')?.textContent).toBe('320ms')
+  expect([...run('r1').querySelectorAll('[data-poll-stream]')].map(stream => stream.textContent))
+    .toEqual(['提及 @SuperBoxAgent: 0', '搜索 magpie: 20'])
+  expect([...run('r2').querySelectorAll('.dt-tag')].map(tag => tag.textContent)).toEqual(['部分成功', 'Cookie'])
+  expect(run('r2').querySelector('[data-poll-counts]')?.textContent).toBe('搜到 3 · 有效 1 · 排除 2（屏蔽 1 · 策略过滤 1）')
+  expect(run('r2').querySelector('[data-poll-duration]')?.textContent).toBe('1.2s')
+  const failed = run('r2').querySelector('[data-poll-stream][data-ok="false"]')!
+  expect([failed.textContent, failed.className, failed.getAttribute('title')]).toEqual(['搜索 magpie: 失败', 'dt-error-text', 'rate limited'])
+  expect(run('r3').getAttribute('data-status')).toBe('error')
+  expect(run('r3').querySelector('[data-poll-counts]')?.textContent).toBe('搜到 0 · 有效 0 · 排除 0')
+  expect(run('r3').querySelector('[data-poll-error]')?.textContent).toBe('X cookies expired')
+  expect(run('r4').querySelector('.dt-row-meta')).toBeNull()
+  const toggle = runtime.querySelector<HTMLElement>('[data-poll-toggle]')!
+  expect(toggle.textContent).toBe('查看全部 7 条')
+  await click(toggle)
+  expect(all('[data-poll-run]')).toHaveLength(7)
+  expect(toggle.textContent).toBe(zh.sourcePollCollapse)
+  await click(toggle)
+  expect(all('[data-poll-run]')).toHaveLength(5)
+})
+
+it('lists the latest accepted Triggers behind a fold, linking only to http(s) originals', async () => {
+  server.sourceRecent = { feishu: [
+    { id: 'a1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please fix the build', url: 'https://x.com/alice/status/1',
+      stream: 'queries', query: 'magpie' },
+    { id: 'a2', at: '2026-09-23T00:00:00Z', actor: actor('x', 'bob'), preview: 'hello bot', url: 'javascript:alert(1)', stream: 'mentions' }] }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('feishu')
+  await runtimeTab()
+  const runtime = document.querySelector('[data-source-runtime="feishu"]')!
+  expect(runtime.textContent).not.toContain(zh.sourceRuntimeEmpty)
+  expect(runtime.querySelector('[data-poll-activity]')).toBeNull()
+  // Folded by default: only the titled count shows.
+  expect(runtime.querySelector('[data-recent-trigger]')).toBeNull()
+  const fold = [...runtime.querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes(zh.sourceRecentTitle))!
+  expect(fold.textContent).toContain(`${zh.sourceRecentTitle} 2`)
+  await click(fold)
+  const first = runtime.querySelector('[data-recent-trigger="a1"]')!
+  expect(first.querySelector('.dt-row-title')?.textContent).toContain('please fix the build')
+  expect(first.querySelector('.dt-tag')?.textContent).toBe('搜索 · magpie')
+  const link = first.querySelector('a')!
+  expect([link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel')])
+    .toEqual(['https://x.com/alice/status/1', '_blank', 'noopener noreferrer'])
+  const second = runtime.querySelector('[data-recent-trigger="a2"]')!
+  expect(second.querySelector('.dt-tag')?.textContent).toBe(zh.sourcePollStream_mentions)
+  expect(second.querySelector('a')).toBeNull()
 })
 
 it('reads the settings again as soon as dsh-superagent answers after a save restarted it', async () => {

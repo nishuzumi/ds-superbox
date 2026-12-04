@@ -134,6 +134,9 @@ export interface PanelServer {
   openVmEnabled?: boolean
   openedVms: { vmId?: string; subtab?: string; intent?: { bindGithub?: string; filterRepo?: string; tab?: 'vms' | 'templates' } }[]
   dropped: DroppedReply[]
+  /** Poll runs (`activity`) and accepted Triggers (`recent`) `GET sources` lists per Source id; none when unset. */
+  sourceActivity?: Record<string, SourceStatusRow['activity']>
+  sourceRecent?: Record<string, SourceStatusRow['recent']>
   failing: Extract<Problem, { kind: 'outgoing' }>['outgoing'][]
   xDrafts: XDraft[]
   xAccount?: XAccountProfile
@@ -193,7 +196,7 @@ function sourceStatuses(): SourceStatusRow[] {
     const feishu = kind.kind === 'feishu'
     return { id: kind.kind, title: kind.title, installed: true, enabled, state, health, ...problem ? { problem } : {},
       stats: { received: feishu ? 12 : 0, filtered: feishu ? 2 : 0, lastAt: '2026-09-23T00:00:00Z' },
-      activity: [], recent: [],
+      activity: server.sourceActivity?.[kind.kind] ?? [], recent: server.sourceRecent?.[kind.kind] ?? [],
       filtered: feishu ? [] : [{ id: 'e9', at: '2026-09-23T00:02:00Z', actor: actor('github', 'someone'), preview: 'looks wrong',
         reason: { code: 'source_disabled' } }],
       dropped: server.dropped.filter(item => item.channel.source === kind.kind && item.dropped.at >= dayAgo()) }

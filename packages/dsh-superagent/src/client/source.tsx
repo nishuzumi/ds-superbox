@@ -10,7 +10,7 @@ import { usePanel, usePanelData, type VmOpenIntent } from './provider.tsx'
 import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, errorText, healthText, localized, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
-import { CheckSetupButton, Hint, LabelValue, LoadState, SetupMessage, StatusHead, When } from './widgets.tsx'
+import { CheckSetupButton, Hint, LabelValue, LoadState, Section, SetupMessage, StatusHead, When } from './widgets.tsx'
 import { XAccountBar } from './x-account.tsx'
 import { XDraftList } from './x-drafts.tsx'
 
@@ -1264,7 +1264,103 @@ function DroppedReplies({ items }: { items: DroppedReply[] }) {
   </DisclosureRow>
 }
 
-/** Detail › Activity & diagnostics: every part's health, filtered Triggers, unsent replies, and this Source's settings history. */
+type PollRun = SourceStatusRow['activity'][number]
+type RecentTrigger = SourceStatusRow['recent'][number]
+const POLL_PAGE = 5
+const POLL_DOTS: Record<PollRun['status'], DotState> = { ok: 'done', partial: 'warning', error: 'error' }
+// Successful polls stay quiet; only partial and failed ones get a tinted tag.
+const POLL_TONES: Record<PollRun['status'], TagTone> = { ok: 'quiet', partial: 'warning', error: 'danger' }
+const POLL_PROVIDERS: Record<NonNullable<PollRun['provider']>, string> = { cookie: 'Cookie', newsliquid: 'NewsLiquid' }
+const POLL_EXCLUDED = ['seen', 'self', 'blocked', 'filtered'] as const
+const excludedTotal = (run: PollRun) => POLL_EXCLUDED.reduce((sum, key) => sum + run.excluded[key], 0)
+const pollDuration = (ms: number) => ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
+/** Returns `value` only when it parses as an http(s) URL, so a stored link can never run script (`javascript:` and the like). */
+function httpUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined
+  } catch { return undefined }
+}
+function streamKind(t: T, stream: string): string {
+  return stream === 'mentions' || stream === 'queries' ? t(`sourcePollStream_${stream}`) : stream
+}
+
+function pollSummary(t: T, runs: PollRun[]): string {
+  const count = (status: PollRun['status']) => runs.filter(run => run.status === status).length
+  const sum = (read: (run: PollRun) => number) => runs.reduce((total, run) => total + read(run), 0)
+  const partial = count('partial')
+  return [t('sourcePollCount_ok', { count: count('ok') }), ...partial ? [t('sourcePollCount_partial', { count: partial })] : [],
+    t('sourcePollCount_error', { count: count('error') }), t('sourcePollFetched', { count: sum(run => run.fetched) }),
+    t('sourcePollAccepted', { count: sum(run => run.accepted) }), t('sourcePollExcluded', { count: sum(excludedTotal) })].join(' · ')
+}
+function pollCounts(t: T, run: PollRun): string {
+  const excluded = excludedTotal(run)
+  const detail = POLL_EXCLUDED.filter(key => run.excluded[key] > 0).map(key => t(`sourcePollExcluded_${key}`, { count: run.excluded[key] }))
+  return [t('sourcePollFetched', { count: run.fetched }), t('sourcePollAccepted', { count: run.accepted }),
+    excluded ? t('sourcePollExcludedDetail', { count: excluded, detail: detail.join(' · ') }) : t('sourcePollExcluded', { count: 0 })].join(' · ')
+}
+
+function PollRunRow({ run }: { run: PollRun }) {
+  const { t } = usePanel()
+  const status = t(`sourcePollStatus_${run.status}`)
+  return <li className="dt-row" data-poll-run={run.id} data-status={run.status}>
+    <Dot state={POLL_DOTS[run.status]} label={status} />
+    <div className="dt-row-main">
+      <div className="dt-row-title dt-poll-line">
+        <Tag tone={POLL_TONES[run.status]}>{status}</Tag>
+        {run.provider && <Tag tone="outline">{POLL_PROVIDERS[run.provider]}</Tag>}
+        <span className="dt-poll-counts" data-poll-counts="">{pollCounts(t, run)}</span>
+        <span className="dt-poll-when"><span data-poll-duration="">{pollDuration(run.durationMs)}</span><When at={run.at} /></span>
+      </div>
+      {run.streams.length > 0 && <div className="dt-row-meta dt-poll-streams">{run.streams.map((stream, index) =>
+        <span key={index} data-poll-stream={stream.stream} data-ok={stream.ok} className={stream.ok ? undefined : 'dt-error-text'}
+          {...stream.error ? { title: stream.error } : {}}>
+          {t(stream.ok ? 'sourcePollStreamCount' : 'sourcePollStreamFailed', { stream: streamKind(t, stream.stream), label: stream.label,
+            count: stream.fetched })}
+        </span>)}</div>}
+      {run.error && <p className="dt-error dt-clamp dt-poll-error" data-poll-error="">{run.error}</p>}
+    </div>
+  </li>
+}
+
+/** The latest polls, newest first: five by default, all of them on request, with a one-line total over every poll listed. */
+function PollActivity({ runs }: { runs: PollRun[] }) {
+  const { t } = usePanel()
+  const [all, setAll] = useState(false)
+  const shown = all ? runs : runs.slice(0, POLL_PAGE)
+  return <Section title={t('sourcePollTitle')} count={runs.length} icon="history"
+    action={<span className="dt-poll-summary" data-poll-summary="">{pollSummary(t, runs)}</span>}>
+    <ul className="dt-list" data-poll-activity="">{shown.map(run => <PollRunRow key={run.id} run={run} />)}</ul>
+    {runs.length > POLL_PAGE && <button type="button" className="dt-local-history-toggle" aria-expanded={all} data-poll-toggle=""
+      onClick={() => setAll(!all)}>{all ? t('sourcePollCollapse') : t('sourcePollShowAll', { count: runs.length })}</button>}
+  </Section>
+}
+
+function RecentTriggers({ items }: { items: RecentTrigger[] }) {
+  const { t } = usePanel()
+  const [open, setOpen] = useState(false)
+  return <DisclosureRow icon={<Icon name="inbox" />} title={<>{t('sourceRecentTitle')} <span className="dt-count">{items.length}</span></>}
+    open={open} onToggle={() => setOpen(!open)}>
+    <div className="dt-disclosure-body">
+      <ul className="dt-list">{items.map(item => {
+        const href = httpUrl(item.url)
+        const stream = item.stream && (item.stream === 'queries' && item.query ? t('sourceRecentQuery', { query: item.query })
+          : streamKind(t, item.stream))
+        return <li key={item.id} className="dt-row" data-recent-trigger={item.id}><Dot state="done" /><div className="dt-row-main">
+          <div className="dt-row-title">{actorName(t, item.actor)}{t('labelSeparator')}{readableMarkers(t, item.preview) || t('empty')}</div>
+          <div className="dt-row-meta">
+            {stream && <Tag tone="neutral">{stream}</Tag>}<When at={item.at} />
+            {href && <a className="dt-inline-link" href={href} target="_blank" rel="noopener noreferrer">{t('sourceRecentOpen')}</a>}
+          </div>
+        </div></li>
+      })}</ul>
+    </div>
+  </DisclosureRow>
+}
+
+/** Detail › Activity & diagnostics: every part's health, recent polls and accepted Triggers, filtered Triggers, unsent replies, and
+ * this Source's settings history. */
 function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | undefined }) {
   const { t } = usePanel()
   return <div className="dt-form" data-source-runtime={id}>
@@ -1274,9 +1370,12 @@ function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | u
         <div className="dt-row-meta"><span className={item.code ? undefined : 'dt-mono'}>{healthText(t, item)}</span></div>
       </div></li>)}
     </ul>}
+    {status && status.activity.length > 0 && <PollActivity runs={status.activity} />}
+    {status && status.recent.length > 0 && <RecentTriggers items={status.recent} />}
     {status && status.filtered.length > 0 && <FilteredTriggers items={status.filtered} />}
     {status && status.dropped.length > 0 && <DroppedReplies items={status.dropped} />}
-    {status && !status.filtered.length && !status.dropped.length && <Hint>{t('sourceRuntimeEmpty')}</Hint>}
+    {status && !status.activity.length && !status.recent.length && !status.filtered.length && !status.dropped.length
+      && <Hint>{t('sourceRuntimeEmpty')}</Hint>}
     <ConfigHistory blocks={[`source:${id}`]} />
   </div>
 }

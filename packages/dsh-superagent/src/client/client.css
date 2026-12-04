@@ -195,6 +195,12 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-source-health-strip .dt-status-text { margin-left: 0; }
 .dt-source-health-action { margin-left: auto; flex: none; }
 .dt-segmented.dt-source-tabs { max-width: 440px; font-variant-numeric: tabular-nums; }
+.dt-poll-summary { font-size: 12px; line-height: 18px; font-weight: 400; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
+.dt-poll-line { flex-wrap: wrap; row-gap: 2px; font-weight: 400; }
+.dt-poll-counts { min-width: 0; font-size: 13px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dt-poll-when { display: inline-flex; gap: 8px; flex: none; margin-left: auto; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dt-poll-streams { font-variant-numeric: tabular-nums; }
+.dt-poll-error { font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .dt-webhook { display: flex; flex-direction: column; gap: 8px; }
 .dt-segmented.dt-webhook-mode { max-width: 460px; }
 .dt-webhook-mode .dt-segment { padding: 0 8px; overflow: hidden; text-overflow: ellipsis; }

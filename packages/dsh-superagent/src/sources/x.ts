@@ -7,6 +7,7 @@ import { family, record } from '../kv.ts'
 import { XCliError, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRunner, type XTweet } from './x-cli.ts'
 import { parseXCookies } from './x-cookies.ts'
 import { sourcePollRunsKey, type SourceContext, type SourcePollRun, type SourcePollStream } from './host.ts'
+import { pause } from './poll.ts'
 import { isAllowedNewsLiquidBaseUrl, NEWSLIQUID_TOKEN_VALUE, normalizeNewsLiquidBaseUrl, resolveNewsLiquidToken, xNewsLiquidClient } from './x-newsliquid.ts'
 import type { SourceRegistry } from './registry.ts'
 
@@ -29,7 +30,7 @@ export const XConfigSchema = z.strictObject({
     repository: z.preprocess(blankToUndefined, z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/).optional()),
     name: z.preprocess(blankToUndefined, z.string().trim().max(100).optional()),
   })).max(32).default([]),
-  pollSeconds: z.number().int().min(30).max(600).default(90),
+  pollSeconds: z.number().int().min(30).max(600).default(30),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
   blockedHandles: z.array(z.union([handle, z.strictObject({ id: handle })])
     .transform(value => typeof value === 'string' ? { id: value } : value)).max(256).default([]),
@@ -86,6 +87,8 @@ const draftKey = family<XDraft>('x-draft:')
 const sentKey = record<string[]>('x-sent')
 const attemptsKey = record<number[]>('x-send-attempts')
 const seenKey = record<string[]>('x-seen-tweets')
+const lastSearchAtKey = record<number>('x-last-search-at')
+export const X_SEARCH_INTERVAL_MS = 30_000
 const triggerId = (id: string) => `x:${id}`
 export const tweetUrl = (author: string | undefined, id: string) =>
   author ? `https://x.com/${normalizeHandle(author)}/status/${id}` : `https://x.com/i/status/${id}`
@@ -158,7 +161,7 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
   return account
 }
 
-export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<void> {
+export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal, searchIntervalMs = 0): Promise<void> {
   signal?.throwIfAborted()
   const startedAt = Date.now()
   const excluded = { seen: 0, self: 0, blocked: 0, filtered: 0 }
@@ -168,11 +171,21 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
   let errorMessage: string | undefined
 
   async function readStream(stream: SourcePollStream['stream'], label: string, read: () => Promise<XTweet[]>) {
+    if (searchIntervalMs > 0) {
+      const last = ctx.state.get(lastSearchAtKey)
+      const waitMs = last !== undefined ? searchIntervalMs - (Date.now() - last) : 0
+      if (waitMs > 0) {
+        await pause(waitMs, signal ?? new AbortController().signal)
+        signal?.throwIfAborted()
+      }
+      ctx.state.set(lastSearchAtKey, Date.now())
+    }
     try {
       const tweets = await read()
       streams.push({ stream, label, ok: true, fetched: tweets.length })
       return tweets
     } catch (error) {
+      if (signal?.aborted) throw error
       streams.push({ stream, label, ok: false, fetched: 0, error: error instanceof XCliError ? error.message : 'X poll failed' })
       throw error
     }

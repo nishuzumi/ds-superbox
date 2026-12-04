@@ -1,11 +1,9 @@
 /** Read-only X adapter for the NewsLiquid REST API. */
-import { pause } from './poll.ts'
 import { XCliError, type XIdentity, type XThreadTweet, type XTweet } from './x-cli.ts'
 
 export const DEFAULT_NEWSLIQUID_BASE_URL = 'https://ai.6551.io'
 export const NEWSLIQUID_TOKEN_VALUE = /^[\x21-\x7e]{8,512}$/
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
-const RETRY_DELAYS_MS = [500, 1000, 2000, 2000] as const
 const RETRYABLE_HTTP_STATUS = new Set([500, 502, 503, 504])
 const TRANSIENT_QUERY_ERROR = /query failed|try again later/i
 export function isAllowedNewsLiquidBaseUrl(raw: string): boolean {
@@ -109,56 +107,44 @@ function parseTweet(data: unknown, token: string, allowMissingHandle = false): X
 
 export function xNewsLiquidClient(config: Config, resolve: Resolve) {
   const baseUrl = normalizeNewsLiquidBaseUrl(config.newsliquidBaseUrl)
-  async function waitRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
-    await pause(delayMs, signal ?? new AbortController().signal)
-    if (signal?.aborted) throw abortError()
-  }
 
   async function request(endpoint: string, body: Record<string, unknown>, signal?: AbortSignal,
-    options: { allowEmptyNullData?: boolean; retries?: readonly number[] } = {}) {
+    options: { allowEmptyNullData?: boolean } = {}) {
     if (!isAllowedNewsLiquidBaseUrl(baseUrl)) throw new XCliError(false, false, 'Invalid NewsLiquid API URL')
     const token = await resolveNewsLiquidToken(config.newsliquidTokenRef, resolve)
-    const retries = options.retries ?? RETRY_DELAYS_MS
-    for (let attempt = 0; ; attempt++) {
-      const waitMs = retries[attempt]
-      const timeout = AbortSignal.timeout(30_000)
-      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
-      let response: Response
-      let packet: Record<string, unknown> | undefined
-      try {
-        requestSignal.throwIfAborted()
-        response = await fetch(`${baseUrl}/open/${endpoint}`, {
-          method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body), signal: requestSignal, redirect: 'error',
-        })
-        packet = recordOf(await response.json().catch(() => undefined))
-        requestSignal.throwIfAborted()
-      } catch {
-        if (signal?.aborted) throw abortError()
-        if (timeout.aborted) throw new XCliError(false, false, 'NewsLiquid request timed out')
-        if (waitMs !== undefined) { await waitRetry(waitMs, signal); continue }
-        throw transientError()
-      }
-      if (response.status === 429 || isRateLimited(packet)) throw new XCliError(true, false, 'NewsLiquid rate limit reached')
-      const status = packet?.code ?? packet?.status
-      const statusText = typeof status === 'number' || typeof status === 'string' ? String(status) : ''
-      if (response.status === 401 || response.status === 403 || /^(?:401|403)$/.test(statusText)) {
-        throw new XCliError(false, false, 'NewsLiquid rejected the API token')
-      }
-      if (!response.ok) {
-        if (isTransientHttp(response.status, packet)) {
-          if (waitMs !== undefined) { await waitRetry(waitMs, signal); continue }
-          throw transientError()
-        }
-        throw new XCliError(false, false, `NewsLiquid request failed (HTTP ${response.status})`)
-      }
-      const explicitSuccess = packet?.code === 0 || packet?.code === 200 || packet?.success === true || packet?.ok === true
-      const missingData = packet?.data === undefined || (packet.data === null && !(options.allowEmptyNullData && explicitSuccess))
-      if (!packet || packet.success === false || packet.ok === false || packet.error || missingData || /^[45]\d\d$/.test(statusText)) {
-        throw new XCliError(false, false, 'NewsLiquid returned an API error or invalid response')
-      }
-      return { data: packet.data, token }
+    const timeout = AbortSignal.timeout(30_000)
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    let response: Response
+    let packet: Record<string, unknown> | undefined
+    try {
+      requestSignal.throwIfAborted()
+      response = await fetch(`${baseUrl}/open/${endpoint}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: requestSignal, redirect: 'error',
+      })
+      packet = recordOf(await response.json().catch(() => undefined))
+      requestSignal.throwIfAborted()
+    } catch {
+      if (signal?.aborted) throw abortError()
+      if (timeout.aborted) throw new XCliError(false, false, 'NewsLiquid request timed out')
+      throw transientError()
     }
+    if (response.status === 429 || isRateLimited(packet)) throw new XCliError(true, false, 'NewsLiquid rate limit reached')
+    const status = packet?.code ?? packet?.status
+    const statusText = typeof status === 'number' || typeof status === 'string' ? String(status) : ''
+    if (response.status === 401 || response.status === 403 || /^(?:401|403)$/.test(statusText)) {
+      throw new XCliError(false, false, 'NewsLiquid rejected the API token')
+    }
+    if (!response.ok) {
+      if (isTransientHttp(response.status, packet)) throw transientError()
+      throw new XCliError(false, false, `NewsLiquid request failed (HTTP ${response.status})`)
+    }
+    const explicitSuccess = packet?.code === 0 || packet?.code === 200 || packet?.success === true || packet?.ok === true
+    const missingData = packet?.data === undefined || (packet.data === null && !(options.allowEmptyNullData && explicitSuccess))
+    if (!packet || packet.success === false || packet.ok === false || packet.error || missingData || /^[45]\d\d$/.test(statusText)) {
+      throw new XCliError(false, false, 'NewsLiquid returned an API error or invalid response')
+    }
+    return { data: packet.data, token }
   }
 
   async function userInfo(username: string, signal?: AbortSignal): Promise<XIdentity> {
@@ -187,7 +173,7 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
       !tweet.author.username && tweet.authorId && !handles.has(tweet.authorId) ? [tweet.authorId] : []))].slice(0, 8)
     for (const userId of missing) {
       try {
-        const { data, token } = await request('twitter_user_by_id', { userId }, signal, { retries: [500] })
+        const { data, token } = await request('twitter_user_by_id', { userId }, signal)
         const user = recordOf(data)
         const handle = safeHandle(token, user?.screenName, user?.username)
         if (handle) handles.set(userId, handle)
