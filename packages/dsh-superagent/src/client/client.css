@@ -569,7 +569,9 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-x-draft-time { font-size: 12px; color: var(--dsw-alias-label-caption); white-space: nowrap; }
 .dt-x-draft-text { margin: 0; font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); }
 .dt-x-draft-text[data-editable] { margin-left: -6px; padding: 2px 6px; border-radius: 6px; cursor: text; transition: background 120ms ease, color 120ms ease; }
-.dt-x-draft-text[data-editable]:hover, .dt-x-draft-text[data-editable]:focus-visible { outline: none; background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent); color: var(--dsw-alias-label-primary); }
+.dt-x-draft-text[data-editable]:hover:not([aria-disabled='true']), .dt-x-draft-text[data-editable]:focus-visible { background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent); color: var(--dsw-alias-label-primary); }
+.dt-x-draft-text[data-editable]:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+.dt-x-draft-head > a { flex: none; white-space: nowrap; }
 .dt-x-draft-side { flex: none; display: inline-flex; align-items: center; gap: 6px; padding-top: 4px; }
 .dt-x-draft-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
 .dt-x-draft-editor .dt-textarea { max-width: none; min-height: 60px; border-radius: 8px; padding: 8px 10px; }

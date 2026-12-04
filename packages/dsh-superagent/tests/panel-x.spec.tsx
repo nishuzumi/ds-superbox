@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // X Source: kanban channel tag, Ticket-dialog reply draft review (280 limit, send, discard, errors), and the Source list pending count.
-import { expect, it } from 'vitest'
+import { act } from 'react'
+import { expect, it, vi } from 'vitest'
 import type { XDraft } from '../src/app/api.ts'
 import { zh } from '../src/client/locales.ts'
 import { xStatusUrl, xTextLength } from '../src/client/x-drafts.tsx'
@@ -327,6 +328,42 @@ it('approves pending drafts in bulk after confirming, skipping over-limit ones a
   expect(document.querySelector('.dt-toast')?.textContent).toBe('已发送 2 条回复')
   expect(all('[data-x-pending-drafts] [data-x-draft]').map(item => item.dataset.xDraft)).toEqual(['b3'])
   expect(list.querySelector<HTMLButtonElement>('[data-x-batch="send"]')!.disabled).toBe(true)
+})
+
+it('sends only the drafts locked when the bulk confirmation opened, not ones a poll adds behind it', async () => {
+  server.kinds.push(xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind)
+  server.xDrafts = [xDraft('l1')]
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    await mount()
+    await click(zh['tab.source'])
+    await openSource('x')
+    const list = document.querySelector<HTMLElement>('[data-x-pending-drafts]')!
+    await click(list.querySelector<HTMLElement>('[data-x-batch="send"]')!)
+    server.xDrafts.push(xDraft('l2', { authorHandle: 'bob' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+    expect(list.querySelector('[data-x-draft="l2"]')).not.toBeNull()
+    expect(dialog().querySelector('[data-x-batch-confirm]')?.textContent).toBe('确认发送 (1)')
+    await click(dialog().querySelector<HTMLElement>('[data-x-batch-confirm]')!)
+    expect(server.requests.filter(request => request.path.endsWith('/send')).map(request => request.path)).toEqual(['x/drafts/l1/send'])
+    expect(server.xDrafts.map(draft => draft.status)).toEqual(['sent', 'pending'])
+  } finally { vi.useRealTimers() }
+})
+
+it('collapses the inline editor on Escape without closing the card dialog or losing the edit', async () => {
+  xTask()
+  server.xDrafts = [xDraft('k1')]
+  await mount()
+  await click(zh['tab.local'])
+  await click(document.querySelector<HTMLElement>('[data-task-key="ticket:tx"]')!)
+  const item = dialog().querySelector<HTMLElement>('[data-x-draft="k1"]')!
+  await click(item.querySelector<HTMLElement>('.dt-x-draft-text')!)
+  const area = item.querySelector('textarea')!
+  await type(area, '半截改动')
+  await act(async () => { area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  expect(document.querySelector('[role="dialog"] [data-x-draft="k1"]')).not.toBeNull()
+  expect(item.querySelector('textarea')).toBeNull()
+  expect(item.querySelector('.dt-x-draft-text')?.textContent).toBe('半截改动')
 })
 
 it('rejects all pending drafts only after confirming', async () => {
