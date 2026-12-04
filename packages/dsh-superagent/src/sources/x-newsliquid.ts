@@ -226,7 +226,7 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve, onRequestLog
     mentions: (handle: string, signal?: AbortSignal, onLogged?: (id: string) => void) =>
       search('mentions', { mentionUser: inputHandle(handle), excludeRetweets: true }, signal, onLogged),
     search: (query: string, signal?: AbortSignal, onLogged?: (id: string) => void) => search('search', { query }, signal, onLogged),
-    async thread(id: string, signal?: AbortSignal): Promise<XThreadTweet[]> {
+    async thread(id: string, signal?: AbortSignal, rootId?: string): Promise<XThreadTweet[]> {
       if (!ID.test(id)) throw new XCliError(false, false, 'Invalid X post ID for NewsLiquid')
       const visited = new Map<string, XThreadTweet>()
       let next: string | undefined = id
@@ -251,6 +251,19 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve, onRequestLog
         } catch (error) {
           if (signal?.aborted || !visited.size) throw error
           break
+        }
+      }
+      const root = rootId && ID.test(rootId) ? rootId : undefined
+      if (root && next && !visited.has(next) && !visited.has(root) && !signal?.aborted) {
+        try {
+          const rootTweet = await request('thread', 'twitter_tweet_by_id', { twId: root }, (data, token) => {
+            const parsed = parseTweet(data, token, true)
+            if (parsed.id !== root) throw invalidData()
+            return parsed
+          }, signal)
+          visited.set(rootTweet.id, rootTweet)
+        } catch (error) {
+          if (signal?.aborted) throw error
         }
       }
       const ordered = [...visited.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))

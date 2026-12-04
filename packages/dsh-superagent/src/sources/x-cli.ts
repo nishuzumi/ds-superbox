@@ -118,7 +118,7 @@ export interface XRunner {
   newsIdentity?(handle: string, signal?: AbortSignal): Promise<XIdentity>
   mentions(handle: string, signal?: AbortSignal, onLogged?: OnLogged): Promise<XTweet[]>
   search(query: string, signal?: AbortSignal, onLogged?: OnLogged): Promise<XTweet[]>
-  thread(id: string, signal?: AbortSignal): Promise<XThreadTweet[]>
+  thread(id: string, signal?: AbortSignal, rootId?: string): Promise<XThreadTweet[]>
   reply(id: string, text: string): Promise<string | undefined>
 }
 

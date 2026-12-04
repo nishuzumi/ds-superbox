@@ -54,3 +54,37 @@ it('redacts nested credentials before bounding the serialized response preview',
   expect(log.request).toEqual({ body: { nested: [{ auth_token: '[redacted]', ct0: '[redacted]', token: '[redacted]', quote: 'echo [redacted] [redacted]' }] } })
   for (const secret of [token, auth, ct0, 'proxy-user', proxyPassword]) expect(JSON.stringify(log)).not.toContain(secret)
 })
+
+it('fetches the conversation root tweet when a deep reply chain exceeds the 4-hop walk', async () => {
+  const byId: Record<string, Record<string, unknown>> = {
+    '100': { idStr: '100', text: 'Original root post', userScreenName: 'root_user', createdAt: '2026-12-01T01:00:00Z', conversationIdStr: '100' },
+    '102': { idStr: '102', text: 'Hop 4', userScreenName: 'u2', createdAt: '2026-12-01T01:02:00Z', replyId: '101', conversationIdStr: '100' },
+    '103': { idStr: '103', text: 'Hop 3', userScreenName: 'u3', createdAt: '2026-12-01T01:03:00Z', replyId: '102', conversationIdStr: '100' },
+    '104': { idStr: '104', text: 'Hop 2', userScreenName: 'u4', createdAt: '2026-12-01T01:04:00Z', replyId: '103', conversationIdStr: '100' },
+    '105': { idStr: '105', text: 'Latest reply', userScreenName: 'u5', createdAt: '2026-12-01T01:05:00Z', replyId: '104', conversationIdStr: '100' },
+  }
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+    const { twId } = JSON.parse(String(init?.body)) as { twId: string }
+    return Response.json({ data: byId[twId] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => token)
+  const tweets = await client.thread('105', undefined, '100')
+  expect(tweets.map(t => t.id)).toEqual(['100', '102', '103', '104', '105'])
+  expect(tweets[0]?.text).toBe('Original root post')
+  expect(fetchMock).toHaveBeenCalledTimes(5)
+
+  // Already reached root within 4 hops -> no extra root request
+  fetchMock.mockClear()
+  const shortChain: Record<string, Record<string, unknown>> = {
+    '200': { idStr: '200', text: 'Short root', userScreenName: 'root_user', createdAt: '2026-12-01T01:00:00Z', conversationIdStr: '200' },
+    '201': { idStr: '201', text: 'Direct reply', userScreenName: 'u1', createdAt: '2026-12-01T01:01:00Z', replyId: '200', conversationIdStr: '200' },
+  }
+  fetchMock.mockImplementation(async (_url, init) => {
+    const { twId } = JSON.parse(String(init?.body)) as { twId: string }
+    return Response.json({ data: shortChain[twId] })
+  })
+  const shortTweets = await client.thread('201', undefined, '200')
+  expect(shortTweets.map(t => t.id)).toEqual(['200', '201'])
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
