@@ -216,3 +216,25 @@ it('shows the GitHub Source\'s switches for what it receives across the reposito
   expect(field('Default branch CI · Not on the list · no mention')).toBeTruthy()
   expect(all('.dt-admission thead th').map(cell => cell.textContent)).toContain(en.admissionAddressed)
 })
+
+it('adds and duplicates rules on non-secure HTTP origins where crypto.randomUUID is absent', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis.crypto, 'randomUUID')
+  Object.defineProperty(globalThis.crypto, 'randomUUID', { value: undefined, configurable: true, writable: true })
+  try {
+    await mount()
+    await click(zh['tab.eval'])
+    await click(find(zh['tab.settings'], '.dt-status-head button'))
+    await click(zh.addRule)
+    await type(field<HTMLInputElement>(zh.ruleName), 'X 静默分析')
+    await type(field<HTMLTextAreaElement>(zh.ruleInstruction), '静默分析后再答复')
+    await click(zh.duplicate)
+    await click(zh.save)
+    const added = server.settings.policy.rules.filter(rule => rule.name.startsWith('X 静默分析'))
+    expect(added).toHaveLength(2)
+    expect(new Set(added.map(rule => rule.id)).size).toBe(2)
+    for (const rule of added) expect(rule.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  } finally {
+    if (original) Object.defineProperty(globalThis.crypto, 'randomUUID', original)
+    else delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID
+  }
+})

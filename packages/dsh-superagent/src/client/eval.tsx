@@ -38,6 +38,22 @@ export function EvalStatus({ filter, window, paused }: { filter: DecisionFilter;
   </>
 }
 
+/** Generates a UUIDv4 rule id, falling back to `getRandomValues` on plain-HTTP LAN origins where `crypto.randomUUID` is unavailable. */
+function newRuleId(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16)
+      crypto.getRandomValues(bytes)
+      bytes[6] = (bytes[6]! & 0x0f) | 0x40
+      bytes[8] = (bytes[8]! & 0x3f) | 0x80
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    }
+  }
+  return `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 type Rule = Settings['policy']['rules'][number]
 function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: {
   rule: Rule; expanded: boolean; onToggle: () => void; onChange: (rule: Rule) => void; onDuplicate: () => void; onRemove: () => void
@@ -180,7 +196,7 @@ function PolicyBlock({ focusSource }: { focusSource?: string | undefined }) {
   const reveal = (target: EventTarget) => { if (target instanceof Element
     && target.closest('.dt-rules')) setExpanded(new Set(policy.rules.map(rule => rule.id))) }
   const part = (id: string) => (policy.sources[id] ?? { allowed: [] }) as Part
-  const add = () => insert({ id: crypto.randomUUID(), name: '', enabled: true, instruction: '' }, policy.rules.length)
+  const add = () => insert({ id: newRuleId(), name: '', enabled: true, instruction: '' }, policy.rules.length)
   return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}
     onInvalidCapture={event => reveal(event.target)}>
     <Fields disabled={draft.busy}>
@@ -195,7 +211,7 @@ function PolicyBlock({ focusSource }: { focusSource?: string | undefined }) {
           expanded={expanded.has(rule.id)}
           onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next
             : item) })}
-          onDuplicate={() => insert({ ...rule, id: crypto.randomUUID(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },
+          onDuplicate={() => insert({ ...rule, id: newRuleId(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },
             index + 1)}
           onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
             : <Hint>{t('rulesEmpty')}</Hint>}
