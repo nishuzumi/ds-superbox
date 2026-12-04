@@ -48,14 +48,20 @@ export function sourcesStatus(host: ViewHost, health: HealthMap, setup: SetupSta
       reason: store.triggers.disposition(trigger.id)?.filtered }))
   const recent = (source: string) => store.read.triggers({ source, filtered: false, since, excludePanelFollowUp: true }, 0, 10).items
     .map(trigger => {
+      const home = trigger.threads[0] ? store.threads.get(threadKey(trigger.threads[0])) : undefined
+      const evalState = view.owners(trigger).length ? undefined
+        : home?.evaluating?.triggerIds.includes(trigger.id) ? 'evaluating' as const
+          : home?.pending.includes(trigger.id) ? 'queued' as const : undefined
       const decisionId = store.triggers.disposition(trigger.id)?.decisionId
       const decision = decisionId ? store.decisions.get(decisionId) : undefined
-      const reason = decision?.reason[0]?.code
+      const reason = decision?.reason.find(item => item.triggerId === trigger.id)
+        ?? decision?.reason.find(item => !item.triggerId) ?? decision?.reason[0]
       return { id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
         ...(trigger.url ? { url: trigger.url } : {}),
         ...(typeof trigger.meta.stream === 'string' ? { stream: trigger.meta.stream } : {}),
         ...(typeof trigger.meta.mentionHandle === 'string' ? { mentionHandle: trigger.meta.mentionHandle } : {}),
         ...(typeof trigger.meta.query === 'string' ? { query: trigger.meta.query } : {}),
+        ...(evalState ? { evalState } : {}),
         ...(decision ? { decision: { kind: decision.kind, ...(reason ? { reason } : {}) } } : {}),
       }
     })

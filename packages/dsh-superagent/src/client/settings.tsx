@@ -10,12 +10,12 @@ import { TunnelsSettings } from './tunnels.tsx'
 
 const STAGE_GROUPS: readonly SettingsGroup[] = ['eval', 'execution']
 export function SettingsPage({ group, query, state, deploymentForm }: {
-  group: SettingsGroup; query: { version?: string }; state: StateView; deploymentForm: DeploymentForm
+  group: SettingsGroup; query: { version?: string; source?: string }; state: StateView; deploymentForm: DeploymentForm
 }) {
   const { t, navigate } = usePanel()
   const content = (() => {
     switch (group) {
-      case 'eval': return <SettingsProvider><EvalSettings version={query.version} /></SettingsProvider>
+      case 'eval': return <SettingsProvider><EvalSettings version={query.version} source={query.source} /></SettingsProvider>
       case 'execution': return <SettingsProvider><ExecutionSettings /></SettingsProvider>
       case 'deployment': return <DeploymentPage setup={state.setup} form={deploymentForm} />
       case 'tunnels': return <TunnelsSettings />

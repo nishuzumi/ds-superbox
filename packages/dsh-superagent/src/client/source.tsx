@@ -949,15 +949,24 @@ function XMentionHandles({ spec, config, saved, credentials, repositories, onCha
   </div>
 }
 
-/** Whether X's saved Policy admits anything: a listed sender, or an unlisted-sender admission cell set to other than `ignore`.
- * Listed-sender cells cannot admit anyone while the list is empty. */
-function xPolicyAdmits(part: unknown): boolean {
+/** Whether X's saved Policy admits anything for the enabled streams: a listed sender, or an active row's `unlistedAddressed` cell set to other than `ignore`. */
+function xPolicyAdmits(part: unknown, config: Record<string, unknown>): boolean {
   if (!part || typeof part !== 'object') return false
   if ('allowed' in part && Array.isArray(part.allowed) && part.allowed.length > 0) return true
-  const table = 'admission' in part && part.admission && typeof part.admission === 'object' ? Object.values(part.admission) : []
-  return table.some(row => row && typeof row === 'object'
-    && (['unlistedAddressed', 'unlistedUnaddressed'] as const).some(cell => cell in row && (row as Record<string, unknown>)[cell] !== 'ignore'
-      && (row as Record<string, unknown>)[cell] !== undefined))
+  const admission = 'admission' in part && part.admission && typeof part.admission === 'object'
+    ? part.admission as Record<string, unknown> : undefined
+  if (!admission) return false
+  const mentionsOn = config.mentions === true
+  const queriesOn = Array.isArray(config.queries) && config.queries.length > 0
+  const rows: ('mentions' | 'queries')[] = mentionsOn || queriesOn
+    ? [...(mentionsOn ? ['mentions' as const] : []), ...(queriesOn ? ['queries' as const] : [])]
+    : ['mentions', 'queries']
+  return rows.some(name => {
+    const row = admission[name]
+    if (!row || typeof row !== 'object') return false
+    const value = (row as Record<string, unknown>).unlistedAddressed
+    return value !== undefined && value !== 'ignore'
+  })
 }
 
 function SourceCard({ source, xCredentials, onSaved }: { source: SourceView; xCredentials?: XCredentialView | undefined; onSaved?: () => Promise<void> }) {
@@ -1169,10 +1178,10 @@ function SourceCard({ source, xCredentials, onSaved }: { source: SourceView; xCr
         {source.installed && <Switch checked={value.enabled} onChange={enabled => draft.edit({ ...value, enabled })}
           label={t('sourceEnable', { name: localized(t, source.title) })} />}
       </div>
-      {isX && value.enabled && !xPolicyAdmits(settings.blocks.policy.value.sources['x'])
+      {isX && value.enabled && !xPolicyAdmits(settings.blocks.policy.value.sources['x'], value.config)
         && <p className="dt-mention-note dt-source-policy-note" data-tone="warning" data-x-policy-empty="">
           <span>{t('xPolicyEmptyNote')}</span>
-          <button type="button" className="dt-textlink" onClick={() => navigate(settingsRoute('eval'))}>{t('xPolicyEmptyLink')}</button>
+          <button type="button" className="dt-textlink" onClick={() => navigate(settingsRoute('eval', { source: 'x' }))}>{t('xPolicyEmptyLink')}</button>
         </p>}
       {!source.installed && <Hint>{t('sourceNotInstalledHint')}</Hint>}
       {credentialKind && <CredentialTokenField
@@ -1464,15 +1473,20 @@ function RecentTriggers({ items, onRequeued }: { items: RecentTrigger[]; onReque
   const { t, call, notify } = usePanel()
   const [open, setOpen] = useState(false)
   const [busyId, setBusyId] = useState<string>()
+  const busyRef = useRef(false)
   const requeue = async (id: string) => {
-    if (busyId) return
+    if (busyRef.current) return
+    busyRef.current = true
     setBusyId(id)
     try {
       const { queued } = await call('POST triggers/:id/requeue', { id })
       notify(t(queued ? 'sourceRecentRequeued' : 'requeueAlready'))
       if (queued) await onRequeued?.()
     } catch (failure) { notify(errorText(failure)) }
-    finally { setBusyId(undefined) }
+    finally {
+      busyRef.current = false
+      setBusyId(undefined)
+    }
   }
   return <DisclosureRow icon={<Icon name="inbox" />} title={<>{t('sourceRecentTitle')} <span className="dt-count">{items.length}</span></>}
     open={open} onToggle={() => setOpen(!open)}>
@@ -1482,16 +1496,23 @@ function RecentTriggers({ items, onRequeued }: { items: RecentTrigger[]; onReque
         const stream = item.stream && (item.stream === 'queries' && item.query ? t('sourceRecentQuery', { query: item.query })
           : item.stream === 'mentions' && item.mentionHandle ? t('sourceRecentMention', { handle: item.mentionHandle.replace(/^@/, '') })
           : streamKind(t, item.stream))
-        const { decision } = item
+        const { decision, evalState } = item
+        const reason = decision?.reason ? reasonLabel(t, decision.reason) : ''
+        const decisionText = decision
+          ? `${valueLabel(t, 'decision', decision.kind)}${reason && decision.kind !== 'accept' ? `${t('labelSeparator')}${reason}` : ''}`
+          : ''
         return <li key={item.id} className="dt-row" data-recent-trigger={item.id}><Dot state="done" /><div className="dt-row-main">
           <div className="dt-row-title">{actorName(t, item.actor)}{t('labelSeparator')}{readableMarkers(t, item.preview) || t('empty')}</div>
           <div className="dt-row-meta">
             {stream && <Tag tone="neutral">{stream}</Tag>}
-            {decision && <span data-recent-decision={decision.kind}><Tag tone={DECISION_TONES[decision.kind]}>
-              {valueLabel(t, 'decision', decision.kind)}{decision.reason ? `${t('labelSeparator')}${reasonLabel(t, decision.reason)}` : ''}</Tag></span>}
+            {evalState
+              ? <span className="dt-recent-decision" data-recent-eval={evalState}><Tag tone="info">
+                {t(evalState === 'evaluating' ? 'dispositionEvaluating' : 'dispositionQueued')}</Tag></span>
+              : decision && <span className="dt-recent-decision" data-recent-decision={decision.kind} title={reason || undefined}>
+                <Tag tone={DECISION_TONES[decision.kind]}>{decisionText}</Tag></span>}
             <When at={item.at} />
             {href && <a className="dt-inline-link" href={href} target="_blank" rel="noopener noreferrer">{t('sourceRecentOpen')}</a>}
-            {(decision?.kind === 'ignore' || decision?.kind === 'unavailable') && <button type="button" className="dt-textlink"
+            {!evalState && (decision?.kind === 'ignore' || decision?.kind === 'unavailable') && <button type="button" className="dt-textlink"
               data-recent-requeue={item.id} disabled={busyId !== undefined} aria-busy={busyId === item.id}
               onClick={() => { void requeue(item.id) }}>{t('requeue')}</button>}
           </div>

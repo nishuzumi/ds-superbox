@@ -1136,6 +1136,7 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
     },
     'POST triggers/:id/requeue': ({ params }) => {
       const queued = store.atomic(() => {
+        if (!runtime.engine.reevaluate(params.id)) return false
         const trigger = store.triggers.get(params.id)
         if (trigger?.source === 'x' && !trigger.addressed) {
           const source = store.settings().sources.x
@@ -1150,9 +1151,9 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
             } })
           }
         }
-        return runtime.engine.reevaluate(params.id)
+        return true
       })
-      runtime.requestPass()
+      if (queued) runtime.requestPass()
       return { queued }
     },
     'GET decisions': ({ query }) => {

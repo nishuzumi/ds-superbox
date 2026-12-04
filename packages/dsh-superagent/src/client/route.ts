@@ -18,9 +18,9 @@ export type Route = { page: 'overview' | 'local' | 'vms'; id?: undefined; query?
   | { page: 'eval'; id?: undefined; query?: { filter?: DecisionFilter; window?: '24h' } }
   | { page: 'execution'; id?: undefined; query?: { filter?: TicketFilter } }
   | { page: 'execution'; id: string; query?: undefined }
-  | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; version?: string } }
+  | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; version?: string; source?: string } }
 export const HOME: Route = { page: 'overview' }
-export const settingsRoute = (group: SettingsGroup, query: { version?: string } = {}): Route =>
+export const settingsRoute = (group: SettingsGroup, query: { version?: string; source?: string } = {}): Route =>
   ({ page: 'settings', query: { group, ...query } })
 export const sourceRoute = (id?: string, tab?: SourceTab): Route =>
   ({ page: 'source', ...id ? { id } : {}, ...id && tab ? { query: { tab } } : {} })
@@ -50,7 +50,7 @@ export function parseRoute(value: unknown): Route | undefined {
     case 'execution': return record ? { page, id: record } : { page, query: compact({ filter: pick(TICKET_FILTERS, query?.filter) }) }
     // Sources moved out of Settings; stored `settings?group=source&source=<id>` routes open the Source page instead.
     case 'settings': return query?.group === 'source' ? sourceRoute(text('source') || undefined)
-      : { page, query: { group: pick(SETTINGS_GROUPS, query?.group) ?? 'eval', ...compact({ version: text('version') }) } }
+      : { page, query: { group: pick(SETTINGS_GROUPS, query?.group) ?? 'eval', ...compact({ version: text('version'), source: text('source') }) } }
     default: return undefined
   }
 }

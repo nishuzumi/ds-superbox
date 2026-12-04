@@ -691,8 +691,8 @@ it('caps X mention handles at sixteen and explains an empty list from the legacy
 
 it('labels each recent Trigger with its Eval decision and sends an ignored one to Eval again', async () => {
   server.sourceRecent = { feishu: [
-    { id: 'b1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please', decision: { kind: 'ignore', reason: 'not_a_member' } },
-    { id: 'b2', at: '2026-09-23T00:00:00Z', actor: actor('x', 'bob'), preview: 'fix', decision: { kind: 'accept' } },
+    { id: 'b1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please', decision: { kind: 'ignore', reason: { code: 'not_a_member' } } },
+    { id: 'b2', at: '2026-09-23T00:00:00Z', actor: actor('x', 'bob'), preview: 'fix', decision: { kind: 'accept', reason: { code: 'said', values: { text: 'Started ticket' } } } },
     { id: 'b3', at: '2026-09-22T23:59:00Z', actor: actor('x', 'carol'), preview: 'hey' }] }
   await mount()
   await click(zh['tab.source'])
@@ -706,12 +706,13 @@ it('labels each recent Trigger with its Eval decision and sends an ignored one t
   expect(row('b2').querySelector('[data-recent-decision="accept"]')?.textContent).toBe(zh['decision.accept'])
   expect(row('b2').querySelector('[data-recent-requeue]')).toBeNull()
   expect(row('b3').querySelector('[data-recent-decision]')).toBeNull()
-  // The host re-evaluates it; the next status read shows the accepted outcome.
-  server.sourceRecent = { feishu: [{ id: 'b1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please', decision: { kind: 'accept' } }] }
+  // The host queues it for re-evaluation; the next status read shows queued state and hides the button.
+  server.sourceRecent = { feishu: [{ id: 'b1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please',
+    evalState: 'queued', decision: { kind: 'ignore', reason: { code: 'not_a_member' } } }] }
   await click(row('b1').querySelector<HTMLElement>('[data-recent-requeue]')!)
   expect(server.queued.has('b1')).toBe(true)
   expect(document.querySelector('.dt-toast')?.textContent).toContain(zh.sourceRecentRequeued)
-  expect(row('b1').querySelector('[data-recent-decision="accept"]')).not.toBeNull()
+  expect(row('b1').querySelector('[data-recent-eval="queued"]')?.textContent).toBe(zh.dispositionQueued)
   expect(row('b1').querySelector('[data-recent-requeue]')).toBeNull()
 })
 
@@ -725,9 +726,10 @@ it('warns on an enabled X Source whose Policy admits nobody, until a sender is l
   expect(note()?.textContent).toContain(zh.xPolicyEmptyNote)
   await click(note()!.querySelector<HTMLElement>('button')!)
   expect(document.querySelector('.dt-settings-link[aria-current="page"]')?.textContent).toBe(zh['term.eval'])
+  expect(document.querySelector('.dt-subtab[aria-selected="true"]')?.textContent).toBe('X')
 
   type Part = { allowed: { id: string }[]; admission: Record<string, { unlistedAddressed?: 'explicit' }> }
-  for (const part of [{ allowed: [{ id: 'alice' }], admission: {} }, { allowed: [], admission: { mention: { unlistedAddressed: 'explicit' } } }] satisfies Part[] as Part[]) {
+  for (const part of [{ allowed: [{ id: 'alice' }], admission: {} }, { allowed: [], admission: { mentions: { unlistedAddressed: 'explicit' } } }] satisfies Part[] as Part[]) {
     server.settings.policy = { ...server.settings.policy, sources: { ...server.settings.policy.sources, x: part } }
     at({ page: 'source', id: 'x' })
     await remount()
@@ -735,7 +737,7 @@ it('warns on an enabled X Source whose Policy admits nobody, until a sender is l
     expect(note()).toBeNull()
   }
   server.settings.policy = { ...server.settings.policy, sources: { ...server.settings.policy.sources,
-    x: { allowed: [], admission: { mention: { listedUnaddressed: 'inferred', unlistedAddressed: 'ignore' } } } } }
+    x: { allowed: [], admission: { mentions: { listedUnaddressed: 'inferred', unlistedAddressed: 'ignore' } } } } }
   at({ page: 'source', id: 'x' })
   await remount()
   expect(note()).not.toBeNull()

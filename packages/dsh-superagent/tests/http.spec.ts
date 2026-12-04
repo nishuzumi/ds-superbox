@@ -209,16 +209,20 @@ it('refreshes an old X keyword trigger against current mention settings before r
     }
     store.triggers.save(trigger)
     store.triggers.saveDisposition(trigger.id, { fanout: [], at: trigger.at, filtered: { code: 'not_a_member' } })
-    const reevaluate = runtime.engine.reevaluate.bind(runtime.engine)
-    const atRequeue = vi.spyOn(runtime.engine, 'reevaluate').mockImplementation(id => {
-      expect(store.triggers.get(id)).toMatchObject({ addressed: 'mention', meta: {
-        stream: 'mentions', mentionHandle: 'magpie_router', query: 'magpie', defaultRepository: 'org/router',
-      } })
-      return reevaluate(id)
-    })
+    // Holding state must return queued: false without mutating the stored trigger
+    const holdSpy = vi.spyOn(runtime.engine, 'reevaluate').mockReturnValueOnce(false)
+    expect(await h.api('POST', 'triggers/x%3A42/requeue'))
+      .toEqual({ status: 200, body: { queued: false } })
+    expect(store.triggers.get(trigger.id)?.addressed).toBeUndefined()
+    holdSpy.mockRestore()
+
+    const reevaluateSpy = vi.spyOn(runtime.engine, 'reevaluate')
     expect(await h.api('POST', 'triggers/x%3A42/requeue'))
       .toEqual({ status: 200, body: { queued: true } })
-    expect(atRequeue).toHaveBeenCalledWith(trigger.id)
+    expect(reevaluateSpy).toHaveBeenCalledWith(trigger.id)
+    expect(store.triggers.get(trigger.id)).toMatchObject({ addressed: 'mention', meta: {
+      stream: 'mentions', mentionHandle: 'magpie_router', query: 'magpie', defaultRepository: 'org/router',
+    } })
     expect(store.triggers.disposition(trigger.id)?.requeued).toBe(true)
   } finally { await h.stop() }
 })

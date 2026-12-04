@@ -1,5 +1,5 @@
 /** Eval status view (Decision log) and Eval settings group (Policy rules, per-Source admission, and assessor settings). */
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { ADMISSION_DEFAULTS, ADMISSION_OPTIONS, type Admission, type AdmissionCell } from '../admission.ts'
 import type { AdmissionRowView } from '../sources/kind.ts'
 import { LIMITS } from '../limits.ts'
@@ -155,14 +155,20 @@ function AdmissionTable({ rows, labels, table, explicit, onChange }: {
   </Section>
 }
 
-function PolicyBlock() {
+function PolicyBlock({ focusSource }: { focusSource?: string | undefined }) {
   const { t } = usePanel()
   const { settings: { blocks, sources, policyVersion }, reload } = useSettings()
   const draft = useBlockDraft('policy', blocks.policy.value, blocks.policy.revision)
   const policy = draft.value
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const parts = sources.filter(source => source.installed && source.policy)
-  const [tab, setTab] = useState<string>()
+  const [tab, setTab] = useState<string | undefined>(focusSource)
+  const perSourceRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!focusSource) return
+    setTab(focusSource)
+    perSourceRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [focusSource])
   const current = parts.find(source => source.id === tab) ?? parts[0]
   const edit = (next: Partial<typeof policy>) => draft.edit({ ...policy, ...next })
   const toggle = (id: string) => { const next = new Set(expanded); if (next.has(id)) next.delete(id); else next.add(id); setExpanded(next) }
@@ -194,7 +200,7 @@ function PolicyBlock() {
           onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
             : <Hint>{t('rulesEmpty')}</Hint>}
       </Section>
-      {current && <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
+      {current && <div ref={perSourceRef}><Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
         {parts.length > 1 && <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
           {parts.map(source => <button key={source.id} type="button" role="tab" aria-selected={source === current} className="dt-subtab"
             onClick={() => setTab(source.id)}>
@@ -205,7 +211,7 @@ function PolicyBlock() {
           saved={(blocks.policy.value.sources[current.id] ?? {}) as Part} dirty={draft.dirty}
           reload={reload} onChange={next => edit({ sources: { ...policy.sources,
             [current.id]: next as typeof policy.sources[string] } })} />
-      </Section>}
+      </Section></div>}
     </Fields>
     <SaveBar {...draft} onDiscard={draft.discard} />
   </form>
@@ -267,9 +273,9 @@ function EvalBlock() {
   </form>
 }
 
-export function EvalSettings({ version }: { version?: string | undefined }) {
+export function EvalSettings({ version, source }: { version?: string | undefined; source?: string | undefined }) {
   return <div className="dt-form">
-    <PolicyBlock />
+    <PolicyBlock focusSource={source} />
     <EvalBlock />
     <ConfigHistory blocks={['policy', 'eval']} versions {...version ? { focus: version } : {}} />
   </div>

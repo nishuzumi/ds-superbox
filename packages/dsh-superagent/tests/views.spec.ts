@@ -127,17 +127,21 @@ it('returns request logs only on the source that owns them', () => {
     .toEqual({ feishu: [], github: [request] })
 })
 
-it('shows the decision referenced by the latest disposition of a recent arrival', () => {
+it('shows the decision referenced by the latest disposition of a recent arrival and pending eval state', () => {
   const host = views()
   const trigger = message('f1', { source: 'feishu', id: 'ou_alice' })
   store.triggers.save(trigger)
   const decision = { id: 'old', evalId: 'e', threadKey: 'feishu:oc_1:om_root', triggerIds: [trigger.id],
     policyVersion: 'v', at, strength: 'inferred' as const }
   store.decisions.save({ ...decision, kind: 'unavailable', reason: [] })
-  store.decisions.save({ ...decision, id: 'new', kind: 'ignore', reason: [{ code: 'not_a_member' }] })
+  store.decisions.save({ ...decision, id: 'new', kind: 'ignore', reason: [{ code: 'not_a_member', triggerId: trigger.id }] })
   store.triggers.saveDisposition(trigger.id, { fanout: [], decisionId: 'new', at })
   const recent = sourcesStatus(host, {}, {}).find(source => source.id === 'feishu')?.recent
-  expect(recent).toMatchObject([{ id: trigger.id, decision: { kind: 'ignore', reason: 'not_a_member' } }])
+  expect(recent).toMatchObject([{ id: trigger.id, decision: { kind: 'ignore', reason: { code: 'not_a_member', triggerId: trigger.id } } }])
+  store.threads.save({ key: 'feishu:oc_1:om_root', ref: { source: 'feishu', id: 'oc_1:om_root' }, createdAt: at,
+    subscriptions: [], correlated: [], pending: [trigger.id], meta: {} })
+  expect(sourcesStatus(host, {}, {}).find(source => source.id === 'feishu')?.recent)
+    .toMatchObject([{ id: trigger.id, evalState: 'queued' }])
 })
 
 it('follows the Ticket\'s stage: a blocked Ticket a person answered since is working, with no retry, note or turn end', () => {
