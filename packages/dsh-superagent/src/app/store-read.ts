@@ -25,12 +25,15 @@ export function storeReads(db: DatabaseSync) {
     const accepted = db.prepare(`SELECT COUNT(DISTINCT d.id) AS n FROM decision d, json_each(json_extract(d.value, '$.triggerIds')) j JOIN trigger t ON t.id = j.value WHERE json_extract(d.value, '$.kind') = 'accept' AND t.at >= ?`).get(since)
     return { judged: Number(judged?.n ?? 0), accepted: Number(accepted?.n ?? 0) }
   },
-  triggers: (options: { source?: string; filtered?: boolean }, offset = 0, limit = 50): { items: Trigger[]; more: boolean } => {
+  triggers: (options: { source?: string; filtered?: boolean; since?: string; excludePanelFollowUp?: boolean }, offset = 0, limit = 50): { items: Trigger[]; more: boolean } => {
     const where: string[] = []
-    if (options.source) where.push("json_extract(t.value, '$.source') = ?")
+    const params: SQLInputValue[] = []
+    if (options.since) { where.push('t.at >= ?'); params.push(options.since) }
+    if (options.source) { where.push("json_extract(t.value, '$.source') = ?"); params.push(options.source) }
     if (options.filtered === true) where.push("json_extract(d.value, '$.filtered') IS NOT NULL")
     if (options.filtered === false) where.push("json_extract(d.value, '$.filtered') IS NULL")
-    const rows = db.prepare(`SELECT t.value FROM trigger t LEFT JOIN disposition d ON d.id = t.id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.at DESC LIMIT ? OFFSET ?`).all(...(options.source ? [options.source] : []), limit + 1, offset)
+    if (options.excludePanelFollowUp) where.push("json_extract(t.value, '$.meta.panelFollowUp') IS NOT 1")
+    const rows = db.prepare(`SELECT t.value FROM trigger t LEFT JOIN disposition d ON d.id = t.id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.at DESC LIMIT ? OFFSET ?`).all(...params, limit + 1, offset)
     return { items: rows.slice(0, limit).map(row => JSON.parse(String(row.value)) as Trigger), more: rows.length > limit }
   },
   /** Latest `limit` triggers on a thread returned oldest-first, optionally bounded before (or through) `before`. */

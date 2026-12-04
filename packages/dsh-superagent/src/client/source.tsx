@@ -1305,7 +1305,7 @@ function PollRunRow({ run }: { run: PollRun }) {
   const { t } = usePanel()
   const status = t(`sourcePollStatus_${run.status}`)
   return <li className="dt-row" data-poll-run={run.id} data-status={run.status}>
-    <Dot state={POLL_DOTS[run.status]} label={status} />
+    <Dot state={POLL_DOTS[run.status]} />
     <div className="dt-row-main">
       <div className="dt-row-title dt-poll-line">
         <Tag tone={POLL_TONES[run.status]}>{status}</Tag>
@@ -1375,7 +1375,7 @@ function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | u
     {status && status.filtered.length > 0 && <FilteredTriggers items={status.filtered} />}
     {status && status.dropped.length > 0 && <DroppedReplies items={status.dropped} />}
     {status && !status.activity.length && !status.recent.length && !status.filtered.length && !status.dropped.length
-      && <Hint>{t('sourceRuntimeEmpty')}</Hint>}
+      && <Hint>{t(id === 'x' ? 'sourceRuntimeEmptyX' : 'sourceRuntimeEmpty')}</Hint>}
     <ConfigHistory blocks={[`source:${id}`]} />
   </div>
 }

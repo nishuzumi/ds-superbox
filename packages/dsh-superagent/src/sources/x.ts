@@ -171,9 +171,10 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
   let errorMessage: string | undefined
 
   async function readStream(stream: SourcePollStream['stream'], label: string, read: () => Promise<XTweet[]>) {
+    const previousSearchAt = searchIntervalMs > 0 ? ctx.state.get(lastSearchAtKey) : undefined
     if (searchIntervalMs > 0) {
-      const last = ctx.state.get(lastSearchAtKey)
-      const waitMs = last !== undefined ? searchIntervalMs - (Date.now() - last) : 0
+      const now = Date.now()
+      const waitMs = previousSearchAt !== undefined && previousSearchAt <= now ? searchIntervalMs - (now - previousSearchAt) : 0
       if (waitMs > 0) {
         await pause(waitMs, signal ?? new AbortController().signal)
         signal?.throwIfAborted()
@@ -185,6 +186,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       streams.push({ stream, label, ok: true, fetched: tweets.length })
       return tweets
     } catch (error) {
+      if (searchIntervalMs > 0 && error instanceof XCliError && error.missingCredentials) ctx.state.set(lastSearchAtKey, previousSearchAt)
       if (signal?.aborted) throw error
       streams.push({ stream, label, ok: false, fetched: 0, error: error instanceof XCliError ? error.message : 'X poll failed' })
       throw error

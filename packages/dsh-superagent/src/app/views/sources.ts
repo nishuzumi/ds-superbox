@@ -43,10 +43,10 @@ export function sourcesStatus(host: ViewHost, health: HealthMap, setup: SetupSta
   const view = snapshot(host)
   const since = dayAgo()
   const stats = store.read.triggerStats(since)
-  const filtered = (source: string) => store.read.triggers({ source, filtered: true }, 0, 10).items.filter(trigger => trigger.at >= since)
+  const filtered = (source: string) => store.read.triggers({ source, filtered: true, since }, 0, 10).items
     .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
       reason: store.triggers.disposition(trigger.id)?.filtered }))
-  const recent = (source: string) => store.read.triggers({ source, filtered: false }, 0, 10).items.filter(trigger => trigger.at >= since)
+  const recent = (source: string) => store.read.triggers({ source, filtered: false, since, excludePanelFollowUp: true }, 0, 10).items
     .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
       ...(trigger.url ? { url: trigger.url } : {}),
       ...(typeof trigger.meta.stream === 'string' ? { stream: trigger.meta.stream } : {}),
