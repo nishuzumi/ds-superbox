@@ -30,7 +30,7 @@ export const XConfigSchema = z.strictObject({
     repository: z.preprocess(blankToUndefined, z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/).optional()),
     name: z.preprocess(blankToUndefined, z.string().trim().max(100).optional()),
   })).max(32).default([]),
-  pollSeconds: z.number().int().min(30).max(600).default(30),
+  pollSeconds: z.number().int().min(30).max(600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
   blockedHandles: z.array(z.union([handle, z.strictObject({ id: handle })])
     .transform(value => typeof value === 'string' ? { id: value } : value)).max(256).default([]),
@@ -88,7 +88,7 @@ const sentKey = record<string[]>('x-sent')
 const attemptsKey = record<number[]>('x-send-attempts')
 const seenKey = record<string[]>('x-seen-tweets')
 const lastSearchAtKey = record<number>('x-last-search-at')
-export const X_SEARCH_INTERVAL_MS = 30_000
+export const X_SEARCH_INTERVAL_MS = 60_000
 const triggerId = (id: string) => `x:${id}`
 export const tweetUrl = (author: string | undefined, id: string) =>
   author ? `https://x.com/${normalizeHandle(author)}/status/${id}` : `https://x.com/i/status/${id}`

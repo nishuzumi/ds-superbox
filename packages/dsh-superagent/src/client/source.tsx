@@ -9,7 +9,7 @@ import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData, type VmOpenIntent } from './provider.tsx'
 import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
-import { actorName, errorText, healthText, localized, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
+import { actorName, errorText, healthText, localized, pollErrorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, Section, SetupMessage, StatusHead, When } from './widgets.tsx'
 import { XAccountBar } from './x-account.tsx'
 import { XDraftList } from './x-drafts.tsx'
@@ -1315,11 +1315,11 @@ function PollRunRow({ run }: { run: PollRun }) {
       </div>
       {run.streams.length > 0 && <div className="dt-row-meta dt-poll-streams">{run.streams.map((stream, index) =>
         <span key={index} data-poll-stream={stream.stream} data-ok={stream.ok} className={stream.ok ? undefined : 'dt-error-text'}
-          {...stream.error ? { title: stream.error } : {}}>
+          {...stream.error ? { title: pollErrorText(t, stream.error) } : {}}>
           {t(stream.ok ? 'sourcePollStreamCount' : 'sourcePollStreamFailed', { stream: streamKind(t, stream.stream), label: stream.label,
             count: stream.fetched })}
         </span>)}</div>}
-      {run.error && <p className="dt-error dt-clamp dt-poll-error" data-poll-error="">{run.error}</p>}
+      {run.error && <p className="dt-error dt-clamp dt-poll-error" data-poll-error="">{pollErrorText(t, run.error)}</p>}
     </div>
   </li>
 }

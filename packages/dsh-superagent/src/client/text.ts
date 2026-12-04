@@ -36,8 +36,24 @@ function label(t: T, reason: Reason): string {
   return written
 }
 export const setupText = (t: T, problem: Pick<SetupProblem, 'code' | 'values'>): string => t(`setup.${problem.code}`, problem.values)
-export const healthText = (t: T, health: Pick<Health, 'detail' | 'code' | 'values'>): string =>
-  health.code ? t(`healthCode.${health.code}` as const, health.values) : health.detail
+const POLL_ERROR_KEYS: Record<string, DshSuperagentKey> = {
+  'NewsLiquid is temporarily unavailable (upstream query failed)': 'xError.newsliquidTransient',
+  'NewsLiquid rate limit reached': 'xError.newsliquidRateLimited',
+  'NewsLiquid rejected the API token': 'xError.newsliquidRejected',
+  'NewsLiquid request timed out': 'xError.newsliquidTimeout',
+  'Set the NewsLiquid API token before enabling NewsLiquid reading': 'xError.newsliquidMissingToken',
+  'X rate limit reached': 'xError.rateLimited',
+}
+export function pollErrorText(t: T, message: string): string {
+  const key = POLL_ERROR_KEYS[message]
+  return key ? t(key) : message
+}
+export const healthText = (t: T, health: Pick<Health, 'detail' | 'code' | 'values'>): string => {
+  if (!health.code) return health.detail
+  const values = health.code === 'pollFailures' && health.values?.error
+    ? { ...health.values, error: pollErrorText(t, health.values.error) } : health.values
+  return t(`healthCode.${health.code}` as const, values)
+}
 /** Strip leading machine routing prefixes (`[env:xxx]`, `[repo:xxx]`) for UI presentation, falling back to the raw string if empty. */
 export function cleanTitle(text: string): string {
   const stripped = text.replace(/^(?:\[(?:env|repo):[^\]]+\]\s*)+/i, '').trim()

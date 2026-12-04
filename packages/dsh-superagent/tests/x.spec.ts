@@ -603,7 +603,7 @@ it('filters dual-account cookie replies, ignores stale cached identity after coo
     .rejects.toMatchObject({ name: 'AbortError' })
 })
 
-it('paces consecutive X search requests to at most once every 30 seconds and resolves missing tweet_by_id handles', async () => {
+it('paces consecutive X search requests to at most once every 60 seconds and resolves missing tweet_by_id handles', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   vi.setSystemTime(new Date('2026-12-04T12:00:00.000Z'))
   const { ctx: pacedCtx, config: pacedConfig, runner: pacedRunner } = fixture({ queries: [{ query: 'magpie' }] })
@@ -611,12 +611,12 @@ it('paces consecutive X search requests to at most once every 30 seconds and res
   pacedRunner.mentions.mockImplementation(async () => { timestamps.push(Date.now()); return [] })
   pacedRunner.search.mockImplementation(async () => { timestamps.push(Date.now()); return [] })
   const firstPoll = pollX(pacedCtx, pacedConfig, pacedRunner, undefined, X_SEARCH_INTERVAL_MS)
-  await vi.advanceTimersByTimeAsync(29_999)
+  await vi.advanceTimersByTimeAsync(59_999)
   expect(timestamps).toHaveLength(1)
   await vi.advanceTimersByTimeAsync(1)
   await firstPoll
-  expect(timestamps).toEqual([Date.parse('2026-12-04T12:00:00.000Z'), Date.parse('2026-12-04T12:00:30.000Z')])
-  expect(XConfigSchema.parse({}).pollSeconds).toBe(30)
+  expect(timestamps).toEqual([Date.parse('2026-12-04T12:00:00.000Z'), Date.parse('2026-12-04T12:01:00.000Z')])
+  expect(XConfigSchema.parse({}).pollSeconds).toBe(60)
 
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     const body = JSON.parse(String(init!.body))

@@ -6,7 +6,7 @@ import { XCliError } from './sources/x-cli.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
-import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SEARCH_INTERVAL_MS, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xReplies, type XConfig, type XReplies } from './sources/x.ts'
+import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xReplies, type XConfig, type XReplies } from './sources/x.ts'
 
 const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[]; newsliquid?: { ref: string; baseUrl: string } }[]>('x-thread-context')
 
@@ -47,7 +47,9 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
           { value: 'auto', label: { zh: '自动回复', en: 'Automatically reply' } },
         ] },
       { key: 'maxRepliesPerHour', type: 'number', min: 1, max: 120, advanced: true, label: { zh: '每小时最多回复', en: 'Maximum replies per hour' } },
-      { key: 'pollSeconds', type: 'number', min: 30, max: 600, advanced: true, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / s' } },
+      { key: 'pollSeconds', type: 'number', min: 30, max: 600, advanced: true, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / s' },
+        hint: { zh: '任意两次搜索（提及、各关键词之间及跨轮次）之间的最小间隔，默认 60 秒。',
+          en: 'Minimum interval between consecutive searches (mentions, queries, and rounds), defaulting to 60 seconds.' } },
       { key: 'failuresBeforeError', type: 'number', min: 1, max: 20, advanced: true, label: { zh: '报错前连续失败次数', en: 'Failures before error' } },
       { key: 'cli', type: 'text', advanced: true, label: { zh: '自定义 twitter-cli', en: 'Custom twitter-cli' } },
       { key: 'authTokenRef', type: 'text', advanced: true, label: { zh: 'Auth Token 凭据引用', en: 'Auth Token credential reference' } },
@@ -157,7 +159,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
         const poll = new AbortController()
         activeAbort = poll
         try {
-          await pollX(ctx, config, runnerFor(ctx, config), AbortSignal.any([signal, poll.signal]), X_SEARCH_INTERVAL_MS)
+          await pollX(ctx, config, runnerFor(ctx, config), AbortSignal.any([signal, poll.signal]), config.pollSeconds * 1000)
           failures = rateFailures = 0
           readyOnce = true
           ctx.report(X_SOURCE, health('ready', 'xPollingActive'))
