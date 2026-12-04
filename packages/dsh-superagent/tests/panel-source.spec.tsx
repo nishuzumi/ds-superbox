@@ -6,6 +6,7 @@ import { zh } from '../src/client/locales.ts'
 import type { SourceKind } from '../src/sources/kind.ts'
 import { githubKind } from '../src/sources/github.ts'
 import { telegramKind } from '../src/sources/telegram.ts'
+import { xKind } from '../src/x-watch.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at, openSource } from './fixtures/panel.tsx'
 import { server, problemOf, droppedReply, actor } from './fixtures/panel-server.ts'
 import type { SourceStatusRow } from '../src/client/api.ts'
@@ -488,4 +489,127 @@ it('shows clean GitHub Token unset copy on the GitHub detail page, right above i
   expect(note).toContain('GitHub 来源：来源已打开，还没有设置 GitHub Token')
   expect(note).not.toContain('自定义 CLI')
   expect(detail.querySelector('#dt-source-github')).not.toBeNull()
+})
+
+const installX = () => { server.kinds = [...server.kinds, xKind(() => { throw new Error('unused') }, () => { throw new Error('unused') }) as unknown as SourceKind] }
+const capRow = (cap: string) => document.querySelector<HTMLElement>(`[data-x-cap="${cap}"]`)!
+const pressedPresets = () => all('[data-x-preset][aria-pressed="true"]').map(preset => preset.getAttribute('data-x-preset'))
+const segment = (cap: string, label: string) => [...capRow(cap).querySelectorAll<HTMLElement>('.dt-segment')].find(button => button.textContent === label)!
+const xSubmit = async () => {
+  await act(async () => { document.getElementById('dt-source-x')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+  await settle()
+}
+
+it('routes each X read capability through one list with presets, saves all three keys, and relabels the credential rows', async () => {
+  installX()
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, x: { enabled: false, config: { readProvider: 'cookie' } } } }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  // One routing list replaces the four generic provider fields.
+  expect(all('[data-x-cap-routing]')).toHaveLength(1)
+  expect(all('#dt-source-x [role="tablist"]').map(list => list.getAttribute('aria-label')).filter(label => /通道|来源/.test(label ?? '')))
+    .toEqual([])
+  expect(all('[data-x-cap-routing] [role="tablist"]').map(list => list.getAttribute('aria-label')))
+    .toEqual([zh['xCaps.mentions'], zh['xCaps.search'], zh['xCaps.thread']])
+  expect(all('[data-x-cap]').map(row => row.getAttribute('data-x-cap'))).toEqual(['mentions', 'search', 'thread', 'reply'])
+  expect(capRow('reply').querySelector('.dt-tag')?.textContent).toBe(zh['xCaps.replyFixed'])
+  expect(capRow('reply').querySelector('[role="tablist"]')).toBeNull()
+  expect(pressedPresets()).toEqual(['allCookie'])
+  expect(document.querySelector('[data-x-role="cookie"]')?.textContent).toBe('承担：提及 · 搜索 · 上下文 · 回复')
+
+  await click(document.querySelector<HTMLElement>('[data-x-preset="minCookie"]')!)
+  expect(pressedPresets()).toEqual(['minCookie'])
+  expect(segment('search', 'NewsLiquid').getAttribute('aria-selected')).toBe('true')
+  await click(segment('search', 'Cookie'))
+  expect(pressedPresets()).toEqual(['hybrid'])
+  await xSubmit()
+  expect(server.requests.filter(request => request.path === 'settings/source:x' && request.method === 'PUT').at(-1)?.body).toMatchObject({
+    value: { config: { readProvider: 'newsliquid', mentionsProvider: 'newsliquid', searchProvider: 'cookie', threadProvider: 'newsliquid' } } })
+  await settle()
+  expect(document.querySelector('[data-x-role="cookie"]')?.textContent).toBe('承担：搜索 · 回复')
+  expect(document.querySelector('[data-x-role="newsliquid"]')?.textContent).toBe('承担：提及 · 上下文')
+  // Reads routed to an unconfigured credential are flagged on that row.
+  expect(document.querySelector('[data-x-role-warn="newsliquid"]')?.textContent).toBe('未配置 · 提及 · 上下文将失败')
+  expect(document.querySelector('[data-x-role-warn="cookie"]')?.textContent).toBe('未配置 · 搜索将失败')
+})
+
+type RequestLog = SourceStatusRow['requests'][number]
+const requestLog = (id: string, fields: Partial<RequestLog> = {}): RequestLog => ({ id, at: '2026-12-04T13:56:14.408Z', capability: 'search',
+  provider: 'newsliquid', ok: true, transport: 'http', method: 'POST', target: '/open/twitter_search', argSummary: 'keywords="magpie"',
+  statusCode: 200, durationMs: 412, request: { headers: { Authorization: '[redacted]' }, body: { keywords: 'magpie' } }, response: { success: true },
+  ...fields })
+
+it('shows X requests as a filterable log in place of the poll list, expanding one row into its redacted request and response', async () => {
+  installX()
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  onTestFinished(() => { Reflect.deleteProperty(navigator, 'clipboard') })
+  server.sourceActivity = { x: [pollRun('r1', 'ok')] }
+  server.sourceRequests = { x: [
+    requestLog('q1', { outcome: { fetched: 20, accepted: 3, excluded: { seen: 16, self: 1, blocked: 0, filtered: 0 } } }),
+    requestLog('q2', { ok: false, statusCode: 400, durationMs: 1540, error: 'query failed', response: { success: false } }),
+    requestLog('q3', { capability: 'reply', provider: 'cookie', transport: 'cli', method: 'CLI', target: 'twitter post', statusCode: undefined,
+      exitCode: 0, argSummary: '--reply-to 1', durationMs: 680, outcome: { sentUrl: 'https://x.com/bot/status/9' } }),
+    requestLog('q4', { capability: 'reply', provider: 'cookie', transport: 'cli', method: 'CLI', target: 'twitter post', statusCode: undefined,
+      exitCode: 0, outcome: { sentUrl: 'javascript:alert(1)' } }),
+    requestLog('q5', { capability: 'mentions', provider: 'cookie', transport: 'cli', method: 'CLI', target: 'twitter search', statusCode: undefined,
+      ok: false, exitCode: 1 })] }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  // Requests are routine; only filtered Triggers and unsent messages count on the tab (the fixture's one filtered Trigger).
+  expect(document.querySelector('.dt-source-tabs [role="tab"]:last-child')?.textContent).toBe('运行记录与诊断 (1)')
+  await runtimeTab()
+  const runtime = { querySelector: <E extends Element = Element>(selector: string) => document.querySelector(`[data-source-runtime="x"] ${selector}`) as E | null }
+  // The request log replaces the poll list on X.
+  expect(runtime.querySelector('[data-poll-activity]')).toBeNull()
+  expect(runtime.querySelector('[data-request-count]')?.textContent).toBe('5 / 5')
+  expect(runtime.querySelector('[data-request-summary]')?.textContent).toBe('成功 3 · 失败 2')
+  const ids = () => all('[data-request-log]').map(row => row.getAttribute('data-request-log'))
+  const row = (id: string) => runtime.querySelector<HTMLElement>(`[data-request-log="${id}"]`)!
+  expect(row('q1').querySelector('.dt-reqlog-time')?.textContent).toMatch(/^\d\d:\d\d:\d\d\.408$/)
+  expect(all('[data-request-status]').map(status => status.textContent)).toEqual(['200', '400', 'CLI 0', 'CLI 0', 'EXIT 1'])
+  expect([...row('q1').querySelectorAll('.dt-tag')].map(tag => tag.textContent)).toEqual(['NewsLiquid', '搜索'])
+  expect(row('q1').querySelector('.dt-reqlog-target')?.textContent).toBe('POST/open/twitter_search' + 'keywords="magpie"')
+  expect(all('[data-request-result]').map(result => result.textContent))
+    .toEqual(['3/20 · 412ms', '失败 · 1.54s', '已发出 · 680ms', '已发出 · 412ms', '失败 · 412ms'])
+
+  const pill = (key: string) => runtime.querySelector<HTMLElement>(`[data-request-filter="${key}"]`)!
+  expect(pill('failed').textContent).toBe('仅失败 (2)')
+  expect(pill('identity')).toBeNull()
+  await click(pill('failed'))
+  expect(ids()).toEqual(['q2', 'q5'])
+  await click(pill('cookie'))
+  expect(ids()).toEqual(['q5'])
+  expect(runtime.querySelector('[data-request-count]')?.textContent).toBe('1 / 5')
+  await click(pill('thread'))
+  expect(runtime.querySelector('.dt-reqlog-empty')?.textContent).toBe(zh['reqlog.empty'])
+  await click(pill('all'))
+  expect(ids()).toEqual(['q1', 'q2', 'q3', 'q4', 'q5'])
+  expect(pill('all').getAttribute('aria-pressed')).toBe('true')
+
+  // Collapsed by default; one row expands at a time.
+  expect(runtime.querySelector('[data-request-detail]')).toBeNull()
+  await click(row('q1').querySelector<HTMLElement>('.dt-reqlog-row')!)
+  const detail = () => runtime.querySelector<HTMLElement>('[data-request-detail]')!
+  expect(detail().getAttribute('data-request-detail')).toBe('q1')
+  expect(detail().textContent).toContain('HTTP 200')
+  expect(detail().querySelector('[data-request-outcome]')?.textContent).toBe('搜到 20 · 有效 3 · 排除 17（重复 16 · 自身 1）')
+  expect(detail().querySelector('[data-request-json="request"]')?.textContent).toBe(JSON.stringify(requestLog('q1').request, null, 2))
+  await click(detail().querySelector<HTMLElement>('[data-request-copy] button')!)
+  expect(JSON.parse(String((writeText.mock.calls as unknown as string[][])[0]![0])).id).toBe('q1')
+  expect(detail().querySelector('[data-request-copy]')?.textContent).toBe(zh['reqlog.copied'])
+
+  await click(row('q2').querySelector<HTMLElement>('.dt-reqlog-row')!)
+  expect(all('[data-request-detail]').map(item => item.getAttribute('data-request-detail'))).toEqual(['q2'])
+  expect(detail().querySelector('[data-request-outcome]')?.textContent).toBe('query failed')
+  await click(row('q3').querySelector<HTMLElement>('.dt-reqlog-row')!)
+  const link = detail().querySelector('[data-request-outcome] a')!
+  expect([link.getAttribute('href'), link.getAttribute('rel')]).toEqual(['https://x.com/bot/status/9', 'noopener noreferrer'])
+  await click(row('q4').querySelector<HTMLElement>('.dt-reqlog-row')!)
+  expect(detail().querySelector('[data-request-outcome] a')).toBeNull()
+  expect(detail().querySelector('[data-request-outcome]')?.textContent).toBe(zh['reqlog.sent'])
+  await click(find(zh['reqlog.collapse'], '[data-request-detail] button'))
+  expect(runtime.querySelector('[data-request-detail]')).toBeNull()
 })

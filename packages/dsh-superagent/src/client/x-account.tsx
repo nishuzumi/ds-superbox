@@ -9,6 +9,7 @@ import { errorText } from './text.ts'
 import { ConfirmButton, Hint, KeyValues } from './widgets.tsx'
 
 type Mode = 'paste' | 'manual'
+const X_READ_CAPS = ['mentions', 'search', 'thread'] as const
 /** Mirrors the server's `NEWSLIQUID_TOKEN_VALUE` (`src/sources/x-newsliquid.ts`, not importable here: it pulls in Node modules). */
 const NEWSLIQUID_TOKEN = /^[\x21-\x7e]{8,512}$/
 const NEWSLIQUID_TOKEN_URL = 'https://app.newsliquid.com/mcp'
@@ -183,8 +184,14 @@ export function XAccountBar({ revision }: { revision?: number } = {}) {
     {t(state === 'none' ? 'xLogin.login' : 'xLogin.change')}</Button>
   const nl = view.newsliquid
   const nlState = !nl.configured ? 'none' : nl.verifiedAt ? 'verified' : 'configured'
-  const nlActive = view.readProvider === 'newsliquid'
+  const providers = view.providers ?? { mentions: view.readProvider, search: view.readProvider, thread: view.readProvider, reply: 'cookie' }
+  const cookieReads = X_READ_CAPS.filter(cap => providers[cap] === 'cookie')
+  const nlReads = X_READ_CAPS.filter(cap => providers[cap] === 'newsliquid')
+  const capText = (caps: readonly string[]) => caps.map(cap => t(`xCap.${cap}` as 'xCap.reply')).join(' · ')
+  const nlActive = nlReads.length > 0
   const nlCanClear = nl.configured && nl.source === 'file' && nl.writable
+  const missing = (caps: readonly string[], who: string) => <span data-x-role-warn={who}>
+    <Tag tone="warning" title={t('xRole.missingTitle')}>{t('xRole.missing', { caps: capText(caps) })}</Tag></span>
   return <div className="dt-x-creds">
     <section className="dt-x-account" data-x-account={state}>
       <div className="dt-x-account-main">
@@ -194,7 +201,8 @@ export function XAccountBar({ revision }: { revision?: number } = {}) {
           <span data-x-limit={account.maxReplyLength}><Tag tone={account.isBlueVerified ? 'info' : 'neutral'}>
             {t(account.isBlueVerified ? 'xLogin.premium' : 'xLogin.standard', { limit: account.maxReplyLength.toLocaleString('en-US') })}</Tag></span>
         </> : <span className="dt-x-account-status">{t(state === 'configured' ? 'xLogin.configured' : 'xLogin.none')}</span>}
-        {nlActive && <span data-x-role="reply"><Tag tone="quiet" title={t('xNewsLiquid.replyRoleTitle')}>{t('xNewsLiquid.replyRole')}</Tag></span>}
+        <span data-x-role="cookie"><Tag tone={cookieReads.length ? 'neutral' : 'quiet'}>{t('xRole.takes', { caps: capText([...cookieReads, 'reply']) })}</Tag></span>
+        {!view.configured && cookieReads.length > 0 && missing(cookieReads, 'cookie')}
       </div>
       <div className="dt-x-account-actions">
         {state !== 'none' && <Button variant={account ? 'ghost' : 'primary'} size="sm" disabled={busy}
@@ -210,8 +218,9 @@ export function XAccountBar({ revision }: { revision?: number } = {}) {
       <div className="dt-x-account-main">
         <span className={nlState === 'verified' ? 'dt-x-account-handle' : 'dt-x-account-status'}>{t(`xNewsLiquid.${nlState}`)}</span>
         <span className="dt-x-account-id" title={nl.baseUrl}>{hostOf(nl.baseUrl)}</span>
-        <span data-x-role={nlActive ? 'read' : 'idle'}>{nlActive ? <Tag tone="info">{t('xNewsLiquid.active')}</Tag>
-          : <Tag tone="quiet" title={t('xNewsLiquid.idleTitle')}>{t('xNewsLiquid.idle')}</Tag>}</span>
+        <span data-x-role="newsliquid">{nlActive ? <Tag tone="info">{t('xRole.takes', { caps: capText(nlReads) })}</Tag>
+          : <Tag tone="quiet">{t('xRole.idle')}</Tag>}</span>
+        {!nl.configured && nlActive && missing(nlReads, 'newsliquid')}
       </div>
       <div className="dt-x-account-actions">
         {nlState === 'none' ? <Button variant={nlActive ? 'primary' : 'ghost'} size="sm" disabled={busy || !nl.writable}

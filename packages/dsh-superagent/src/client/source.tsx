@@ -854,6 +854,63 @@ function GithubWebhookField({ config, saved, revision, disabled, onChange }: {
   </div>
 }
 
+type XProvider = 'cookie' | 'newsliquid'
+type XReadCap = 'mentions' | 'search' | 'thread'
+type XRouting = Record<XReadCap, XProvider>
+const X_READ_CAPS: readonly XReadCap[] = ['mentions', 'search', 'thread']
+const X_CAP_KEYS = { mentions: 'mentionsProvider', search: 'searchProvider', thread: 'threadProvider' } as const satisfies Record<XReadCap, string>
+const X_ROUTING_KEYS = new Set<string>(['readProvider', ...Object.values(X_CAP_KEYS)])
+const X_PRESETS = {
+  minCookie: { mentions: 'newsliquid', search: 'newsliquid', thread: 'newsliquid' },
+  hybrid: { mentions: 'newsliquid', search: 'cookie', thread: 'newsliquid' },
+  allCookie: { mentions: 'cookie', search: 'cookie', thread: 'cookie' },
+} as const satisfies Record<string, XRouting>
+const X_PROVIDER_OPTIONS = [{ value: 'newsliquid', label: 'NewsLiquid' }, { value: 'cookie', label: 'Cookie' }] as const
+const xProviderOf = (value: unknown): XProvider | undefined => value === 'cookie' || value === 'newsliquid' ? value : undefined
+/** Each read capability's provider as the server resolves it: its own key, else `readProvider`, else cookies. */
+function xRouting(config: Record<string, unknown>): XRouting {
+  const base = xProviderOf(config.readProvider) ?? 'cookie'
+  return { mentions: xProviderOf(config.mentionsProvider) ?? base, search: xProviderOf(config.searchProvider) ?? base,
+    thread: xProviderOf(config.threadProvider) ?? base }
+}
+
+/** X › the provider of each capability in one compact list (mentions, search, thread; replies fixed to cookies) with three presets.
+ * Writes all three keys together, and `readProvider` too when they agree. */
+function XCapabilityRouting({ config, onChange }: { config: Record<string, unknown>; onChange: (next: Record<string, unknown>) => void }) {
+  const { t } = usePanel()
+  const current = xRouting(config)
+  const set = (next: XRouting) => {
+    const same = next.mentions === next.search && next.search === next.thread
+    onChange({ ...config, readProvider: same ? next.mentions : xProviderOf(config.readProvider) ?? 'cookie',
+      [X_CAP_KEYS.mentions]: next.mentions, [X_CAP_KEYS.search]: next.search, [X_CAP_KEYS.thread]: next.thread })
+  }
+  return <div className="dt-field" data-x-cap-routing="">
+    <div className="dt-x-cap-head">
+      <span className="dt-field-head">{t('xCaps.title')}</span>
+      <div className="dt-x-presets" role="group" aria-label={t('xCaps.presets')}>
+        {(Object.keys(X_PRESETS) as (keyof typeof X_PRESETS)[]).map(name => {
+          const preset = X_PRESETS[name]
+          return <button key={name} type="button" className="dt-x-preset" data-x-preset={name}
+            aria-pressed={X_READ_CAPS.every(cap => preset[cap] === current[cap])} onClick={() => set(preset)}>{t(`xCaps.preset_${name}`)}</button>
+        })}
+      </div>
+    </div>
+    <ul className="dt-list dt-x-cap-list">
+      {X_READ_CAPS.map(cap => <li key={cap} className="dt-x-cap-row" data-x-cap={cap}>
+        <div className="dt-x-cap-info"><span className="dt-x-cap-name">{t(`xCaps.${cap}`)}</span>
+          <span className="dt-x-cap-hint">{t(`xCaps.${cap}Hint`)}</span></div>
+        <SegmentedControl className="dt-x-cap-seg" label={t(`xCaps.${cap}`)} options={X_PROVIDER_OPTIONS} value={current[cap]}
+          onChange={next => set({ ...current, [cap]: next })} />
+      </li>)}
+      <li className="dt-x-cap-row" data-x-cap="reply">
+        <div className="dt-x-cap-info"><span className="dt-x-cap-name">{t('xCaps.reply')}</span>
+          <span className="dt-x-cap-hint">{t('xCaps.replyHint')}</span></div>
+        <Tag tone="quiet">{t('xCaps.replyFixed')}</Tag>
+      </li>
+    </ul>
+  </div>
+}
+
 function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => Promise<void> }) {
   const { t, call, notify, restart, openVm } = usePanel()
   const { running, reload: reloadPanel } = usePanelData()
@@ -1046,7 +1103,10 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
     ? t('githubCurrentAccount', { account: accountFact })
     : undefined
   const githubExtras = isGithub ? source : undefined
-  const topFields = source.fields.filter(spec => !spec.advanced && !(isGithub && spec.key === 'repositories'))
+  const isX = source.id === 'x' && source.installed
+  // X's four provider keys render as one routing list in `readProvider`'s place.
+  const topFields = source.fields.filter(spec => !spec.advanced && !(isGithub && spec.key === 'repositories')
+    && !(isX && X_ROUTING_KEYS.has(spec.key) && spec.key !== 'readProvider'))
 
   return <form id={`dt-source-${source.id}`} className="dt-card" onSubmit={event => { void handleSubmit(event) }}>
     <Fields disabled={cardBusy}>
@@ -1101,7 +1161,9 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
       />}
       {isGithub && <GithubWebhookField config={value.config} saved={saved.config} revision={source.revision} disabled={cardBusy}
         onChange={patch => draft.edit({ ...value, config: { ...value.config, ...patch } })} />}
-      {source.installed && topFields.map(field)}
+      {source.installed && topFields.map(spec => isX && spec.key === 'readProvider'
+        ? <XCapabilityRouting key={spec.key} config={value.config} onChange={config => draft.edit({ ...value, config })} />
+        : field(spec))}
       {source.installed && advanced.length > 0 && <DisclosureRow icon={<Icon name="settings" />} title={t('advanced')} open={advancedOpen}
         onToggle={() => setAdvancedOpen(!advancedOpen)}>
         <div className="dt-disclosure-body">{advanced.map(field)}</div>
@@ -1272,7 +1334,7 @@ const POLL_DOTS: Record<PollRun['status'], DotState> = { ok: 'done', partial: 'w
 const POLL_TONES: Record<PollRun['status'], TagTone> = { ok: 'quiet', partial: 'warning', error: 'danger' }
 const POLL_PROVIDERS: Record<NonNullable<PollRun['provider']>, string> = { cookie: 'Cookie', newsliquid: 'NewsLiquid' }
 const POLL_EXCLUDED = ['seen', 'self', 'blocked', 'filtered'] as const
-const excludedTotal = (run: PollRun) => POLL_EXCLUDED.reduce((sum, key) => sum + run.excluded[key], 0)
+const excludedTotal = (run: Pick<PollRun, 'excluded'>) => POLL_EXCLUDED.reduce((sum, key) => sum + run.excluded[key], 0)
 const pollDuration = (ms: number) => ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 /** Returns `value` only when it parses as an http(s) URL, so a stored link can never run script (`javascript:` and the like). */
 function httpUrl(value: string | undefined): string | undefined {
@@ -1294,7 +1356,7 @@ function pollSummary(t: T, runs: PollRun[]): string {
     t('sourcePollCount_error', { count: count('error') }), t('sourcePollFetched', { count: sum(run => run.fetched) }),
     t('sourcePollAccepted', { count: sum(run => run.accepted) }), t('sourcePollExcluded', { count: sum(excludedTotal) })].join(' · ')
 }
-function pollCounts(t: T, run: PollRun): string {
+function pollCounts(t: T, run: Pick<PollRun, 'fetched' | 'accepted' | 'excluded'>): string {
   const excluded = excludedTotal(run)
   const detail = POLL_EXCLUDED.filter(key => run.excluded[key] > 0).map(key => t(`sourcePollExcluded_${key}`, { count: run.excluded[key] }))
   return [t('sourcePollFetched', { count: run.fetched }), t('sourcePollAccepted', { count: run.accepted }),
@@ -1359,10 +1421,155 @@ function RecentTriggers({ items }: { items: RecentTrigger[] }) {
   </DisclosureRow>
 }
 
-/** Detail › Activity & diagnostics: every part's health, recent polls and accepted Triggers, filtered Triggers, unsent replies, and
- * this Source's settings history. */
+type RequestLog = SourceStatusRow['requests'][number]
+type LogFilter = { failed: boolean; provider?: RequestLog['provider']; capability?: RequestLog['capability'] }
+const LOG_CAPS: readonly RequestLog['capability'][] = ['mentions', 'search', 'thread', 'reply', 'identity']
+const NO_EXCLUDED = { seen: 0, self: 0, blocked: 0, filtered: 0 }
+const pad = (value: number, width = 2) => String(value).padStart(width, '0')
+/** Local `HH:MM:SS.mmm`. */
+function logClock(at: string): string {
+  const date = new Date(at)
+  return Number.isNaN(date.getTime()) ? at
+    : `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+}
+/** Short code for the list (`200`, `CLI 0`, `EXIT 1`) and the full one for the detail (`HTTP 200`, `CLI exit 1`). */
+function logStatus(log: RequestLog): { short: string; full: string } {
+  if (log.transport === 'http') {
+    const code = log.statusCode === undefined ? log.ok ? 'OK' : 'ERR' : String(log.statusCode)
+    return { short: code, full: `HTTP ${code}` }
+  }
+  const code = log.exitCode ?? (log.ok ? 0 : 1)
+  return { short: code === 0 ? 'CLI 0' : `EXIT ${code}`, full: `CLI exit ${code}` }
+}
+function logResult(t: T, log: RequestLog): string {
+  const { fetched, accepted } = log.outcome ?? {}
+  const result = !log.ok ? t('reqlog.failed') : log.capability === 'reply' ? t('reqlog.sent')
+    : fetched !== undefined && accepted !== undefined ? `${accepted}/${fetched}`
+      : fetched !== undefined ? t('reqlog.items', { count: fetched }) : t('reqlog.ok')
+  const ms = log.durationMs
+  return `${result} · ${ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`}`
+}
+function LogOutcome({ log }: { log: RequestLog }) {
+  const { t } = usePanel()
+  const outcome = log.outcome ?? {}
+  if (!log.ok) return <span className="dt-error-text">{log.error ? pollErrorText(t, log.error) : t('reqlog.failed')}</span>
+  if (log.capability === 'reply') {
+    const href = httpUrl(outcome.sentUrl)
+    return href ? <a className="dt-inline-link" href={href} target="_blank" rel="noopener noreferrer">{t('reqlog.openSent')}</a> : <>{t('reqlog.sent')}</>
+  }
+  if (outcome.fetched === undefined) return <>{t('reqlog.ok')}</>
+  return <>{log.capability === 'mentions' || log.capability === 'search'
+    ? pollCounts(t, { fetched: outcome.fetched, accepted: outcome.accepted ?? 0, excluded: outcome.excluded ?? NO_EXCLUDED })
+    : t('reqlog.items', { count: outcome.fetched })}</>
+}
+
+function RequestLogDetail({ log, status, onClose }: { log: RequestLog; status: { short: string; full: string }; onClose: () => void }) {
+  const { t, notify } = usePanel()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const copy = () => { copyText(JSON.stringify(log, null, 2)).then(() => setCopied(true), () => notify(t('reqlog.copyFailed'))) }
+  return <div className="dt-reqlog-detail" data-level={log.ok ? 'ok' : 'error'} data-request-detail={log.id}>
+    <div className="dt-reqlog-detail-bar">
+      <div className="dt-reqlog-detail-meta">
+        <span className="dt-reqlog-code" data-tone={log.ok ? 'ok' : 'err'}>{status.full}</span>
+        <span className="dt-mono">{log.id}</span>
+        <span>{when(log.at, t('lang'))}</span>
+      </div>
+      <div className="dt-reqlog-detail-actions">
+        <span className="dt-reqlog-copy" data-request-copy=""><Button size="sm" onClick={copy}>{t(copied ? 'reqlog.copied' : 'reqlog.copy')}</Button></span>
+        <Button variant="ghost" size="sm" onClick={onClose}>{t('reqlog.collapse')}</Button>
+      </div>
+    </div>
+    <div className="dt-reqlog-detail-grid">
+      <div className="dt-reqlog-kv"><span className="dt-reqlog-k">{t('reqlog.provider')}</span><span className="dt-reqlog-v">{POLL_PROVIDERS[log.provider]}</span></div>
+      <div className="dt-reqlog-kv"><span className="dt-reqlog-k">{t('reqlog.capability')}</span>
+        <span className="dt-reqlog-v">{t(`xCap.${log.capability}`)} ({log.capability})</span></div>
+      <div className="dt-reqlog-kv"><span className="dt-reqlog-k">{t('reqlog.outcome')}</span>
+        <span className="dt-reqlog-v" data-request-outcome=""><LogOutcome log={log} /></span></div>
+      <div className="dt-reqlog-kv"><span className="dt-reqlog-k">{t('reqlog.duration')}</span><span className="dt-reqlog-v dt-mono">{Math.round(log.durationMs)}</span></div>
+    </div>
+    <div className="dt-reqlog-panes">
+      <div className="dt-reqlog-pane">
+        <div className="dt-reqlog-pane-head"><span>{t('reqlog.request')}</span><Tag tone="quiet">{t('reqlog.redacted')}</Tag></div>
+        <pre className="dt-reqlog-pre" data-request-json="request">{JSON.stringify(log.request, null, 2)}</pre>
+      </div>
+      <div className="dt-reqlog-pane">
+        <div className="dt-reqlog-pane-head"><span>{t('reqlog.response')}</span><Tag tone={log.ok ? 'success' : 'danger'}>{status.short}</Tag></div>
+        <pre className="dt-reqlog-pre" data-request-json="response">{log.response === undefined ? t('reqlog.noResponse') : JSON.stringify(log.response, null, 2)}</pre>
+      </div>
+    </div>
+  </div>
+}
+
+/** Vercel-style log of the latest outbound requests (newest first, at most 30): filter pills, a sticky header, and one row at a time
+ * expanding in place into its redacted request and response. */
+function RequestLogs({ logs }: { logs: RequestLog[] }) {
+  const { t } = usePanel()
+  const [filter, setFilter] = useState<LogFilter>({ failed: false })
+  const [open, setOpen] = useState<string>()
+  const failed = logs.filter(log => !log.ok).length
+  const shown = logs.filter(log => (!filter.failed || !log.ok) && (!filter.provider || log.provider === filter.provider)
+    && (!filter.capability || log.capability === filter.capability))
+  const caps = LOG_CAPS.filter(cap => cap !== 'identity' || logs.some(log => log.capability === cap))
+  const pill = (key: string, label: string, pressed: boolean, onClick: () => void) =>
+    <button key={key} type="button" className="dt-reqlog-pill" data-request-filter={key} aria-pressed={pressed} onClick={onClick}>{label}</button>
+  return <section data-request-logs="">
+    <div className="dt-reqlog-toolbar">
+      <div className="dt-reqlog-heading">
+        <h3 className="dt-reqlog-title">{t('reqlog.title')} <span className="dt-count" data-request-count="">{shown.length} / {logs.length}</span>
+          <span className="dt-poll-summary" data-request-summary="">{t('reqlog.summary', { ok: logs.length - failed, failed })}</span></h3>
+        <p className="dt-hint dt-reqlog-hint">{t('reqlog.hint')}</p>
+      </div>
+      <div className="dt-reqlog-filters" role="group" aria-label={t('reqlog.filters')}>
+        {pill('all', t('reqlog.all'), !filter.failed && !filter.provider && !filter.capability, () => setFilter({ failed: false }))}
+        {pill('failed', t('reqlog.failedOnly', { count: failed }), filter.failed, () => setFilter({ ...filter, failed: !filter.failed }))}
+        {(['newsliquid', 'cookie'] as const).map(provider => pill(provider, POLL_PROVIDERS[provider], filter.provider === provider,
+          () => setFilter({ ...filter, provider: filter.provider === provider ? undefined : provider })))}
+        {caps.map(cap => pill(cap, t(`xCap.${cap}`), filter.capability === cap,
+          () => setFilter({ ...filter, capability: filter.capability === cap ? undefined : cap })))}
+      </div>
+    </div>
+    <div className="dt-reqlog-shell">
+      <div className="dt-reqlog-scroll">
+        <div className="dt-reqlog-head" aria-hidden="true">
+          <span>{t('reqlog.colTime')}</span><span>{t('reqlog.colStatus')}</span><span>{t('reqlog.colRoute')}</span>
+          <span>{t('reqlog.colTarget')}</span><span className="dt-reqlog-head-right">{t('reqlog.colResult')}</span>
+        </div>
+        {shown.length ? <ul className="dt-reqlog-list">{shown.map(log => {
+          const status = logStatus(log)
+          const expanded = open === log.id
+          const toggle = () => setOpen(expanded ? undefined : log.id)
+          return <li key={log.id} className="dt-reqlog-item" data-request-log={log.id}>
+            <button type="button" className="dt-reqlog-row" data-level={log.ok ? 'ok' : 'error'} aria-expanded={expanded} onClick={toggle}>
+              <span className="dt-reqlog-time">{logClock(log.at)}</span>
+              <span><span className="dt-reqlog-code" data-tone={log.ok ? 'ok' : 'err'} data-request-status="">{status.short}</span></span>
+              <span className="dt-reqlog-route"><Tag tone={log.provider === 'newsliquid' ? 'info' : 'neutral'}>{POLL_PROVIDERS[log.provider]}</Tag>
+                <Tag tone="quiet">{t(`xCap.${log.capability}`)}</Tag></span>
+              <span className="dt-reqlog-target" title={[log.method, log.target, log.argSummary].filter(Boolean).join(' ')}>
+                <span className="dt-reqlog-method">{log.method}</span>{log.target}
+                {log.argSummary && <span className="dt-reqlog-arg">{log.argSummary}</span>}</span>
+              <span className="dt-reqlog-metrics" data-request-result="">{logResult(t, log)}</span>
+            </button>
+            {expanded && <RequestLogDetail log={log} status={status} onClose={toggle} />}
+          </li>
+        })}</ul> : <p className="dt-reqlog-empty">{t('reqlog.empty')}</p>}
+      </div>
+    </div>
+  </section>
+}
+
+/** Detail › Activity & diagnostics: every part's health, recent requests (or polls) and accepted Triggers, filtered Triggers, unsent
+ * replies, and this Source's settings history. */
 function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | undefined }) {
   const { t } = usePanel()
+  // X (and any Source logging its requests) shows the request log in place of the poll list; the two would repeat each other.
+  const requests = status?.requests ?? []
+  const logged = id === 'x' || requests.length > 0
+  const traced = logged ? requests.length : status?.activity.length ?? 0
   return <div className="dt-form" data-source-runtime={id}>
     {status && status.health.length > 0 && <ul className="dt-list" aria-label={t('sourceHealthTitle')}>
       {status.health.map(item => <li key={item.name} className="dt-row"><Dot state={HEALTH_DOTS[item.state]} /><div className="dt-row-main">
@@ -1370,11 +1577,12 @@ function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | u
         <div className="dt-row-meta"><span className={item.code ? undefined : 'dt-mono'}>{healthText(t, item)}</span></div>
       </div></li>)}
     </ul>}
-    {status && status.activity.length > 0 && <PollActivity runs={status.activity} />}
+    {logged ? requests.length > 0 && <RequestLogs logs={requests} />
+      : status && status.activity.length > 0 && <PollActivity runs={status.activity} />}
     {status && status.recent.length > 0 && <RecentTriggers items={status.recent} />}
     {status && status.filtered.length > 0 && <FilteredTriggers items={status.filtered} />}
     {status && status.dropped.length > 0 && <DroppedReplies items={status.dropped} />}
-    {status && !status.activity.length && !status.recent.length && !status.filtered.length && !status.dropped.length
+    {status && !traced && !status.recent.length && !status.filtered.length && !status.dropped.length
       && <Hint>{t(id === 'x' ? 'sourceRuntimeEmptyX' : 'sourceRuntimeEmpty')}</Hint>}
     <ConfigHistory blocks={[`source:${id}`]} />
   </div>
