@@ -25,6 +25,8 @@ The tabs follow the workflow: **Overview**, **Source**, **Trigger**, **Eval**, *
 
 ### Reading individual records
 
+Source diagnostics show up to 10 recent arrivals that passed filtering and up to 10 filtered arrivals in the last 24 hours. X also records the latest 30 completed polls with their provider, duration, stream results, accepted arrivals, and exclusion counts for already-seen posts, the source account, blocked accounts, and policy filtering.
+
 A dropped message links to its Ticket, or to its Thread when it has no Ticket. The Source page explains whether its conversation disappeared or the Source stopped listening to it.
 
 A human follow-up still owned by an Executor is marked **Delivered to Ticket**, without an Eval. The Thread also shows hand-back reasons and context-only Subscriptions. **Evaluate again** can send that follow-up to Eval, or retry a Trigger with no effective judgement: one filtered by its Source, an unavailable Eval, or a delivered message with neither a non-stop Decision nor an Executor acknowledgement.

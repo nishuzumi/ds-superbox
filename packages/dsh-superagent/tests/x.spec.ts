@@ -5,9 +5,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { registerHttp, type HttpHost } from '../src/app/http.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema, allowedSender } from '../src/policy.ts'
-import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
+import type { ChannelRef, OutboundMessage, ReceiveResult, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
-import type { SourceContext } from '../src/sources/host.ts'
+import { sourcePollRunsKey, type SourceContext } from '../src/sources/host.ts'
 import { XCliError, xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
 import { isAllowedNewsLiquidBaseUrl, xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
 import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
@@ -22,7 +22,7 @@ function fixture(raw: unknown = {}) {
   const values = new Map<string, unknown>()
   const triggers = new Map<string, Trigger>()
   const config = XConfigSchema.parse(raw)
-  const receive = vi.fn((t: Trigger) => { triggers.set(t.id, t) })
+  const receive = vi.fn((t: Trigger): ReceiveResult | undefined => { triggers.set(t.id, t); return undefined })
   const ctx = {
     config: () => config,
     receive,
@@ -166,6 +166,80 @@ it('checks identity every poll, filters self and blocked accounts, clusters conv
   runner.whoami.mockResolvedValue({ handle: '@MyBot', userId: '11', isBlueVerified: true, maxReplyLength: 4000 })
   await pollX(ctx, config, runner)
   expect(ctx.state.get(xAccountKey)?.account.maxReplyLength).toBe(4000)
+})
+
+it('records deduplicated poll totals with mutually exclusive intake outcomes', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const at = '2026-12-01T02:00:00.000Z'
+  vi.setSystemTime(new Date(at))
+  const { ctx, config, runner, receive, triggers } = fixture({
+    blockedHandles: ['@MyBot', '@SpAm'], queries: [{ query: '#router', name: 'Router' }],
+  })
+  runner.mentions.mockResolvedValueOnce([tweet('1')])
+  await pollX(ctx, config, runner)
+  const key = sourcePollRunsKey('x')
+  const previous = ctx.state.get(key)![0]
+
+  runner.mentions.mockResolvedValue([tweet('1'), tweet('3', 'MyBot'), tweet('4', 'SPAM'), tweet('5')])
+  runner.search.mockResolvedValue([tweet('5'), tweet('6'), tweet('7'), tweet('8')])
+  const cached = triggers.get('x:1')!
+  triggers.delete(cached.id)
+  triggers.set('x:8', { ...cached, id: 'x:8' })
+  receive.mockReset()
+  receive.mockImplementationOnce(() => {
+    vi.setSystemTime(new Date(Date.parse(at) + 250))
+    return 'stored'
+  })
+  receive.mockReturnValueOnce('filtered').mockReturnValueOnce('duplicate')
+
+  await pollX(ctx, config, runner)
+  expect(receive.mock.calls.map(([item]) => item.id)).toEqual(['x:5', 'x:6', 'x:7'])
+  expect(ctx.state.get(key)).toEqual([{
+    id: expect.any(String), at, durationMs: 250, provider: 'cookie', status: 'ok',
+    fetched: 7, accepted: 1, excluded: { seen: 3, self: 1, blocked: 1, filtered: 1 },
+    streams: [
+      { stream: 'mentions', label: '@MyBot', ok: true, fetched: 4 },
+      { stream: 'queries', label: 'Router', ok: true, fetched: 4 },
+    ],
+  }, previous])
+})
+
+it.each(['whoami', 'mentions', 'search'] as const)('records a sanitized failure from %s', async method => {
+  const { ctx, config, runner, receive } = fixture({ mentions: method !== 'search', queries: [{ query: '#router' }] })
+  const raw = new Error('Upstream response echoed fixture-cookie and fixture-token')
+  runner[method].mockRejectedValueOnce(raw)
+
+  await expect(pollX(ctx, config, runner)).rejects.toBe(raw)
+  const streams = method === 'whoami' ? [] : [{ stream: method === 'mentions' ? 'mentions' : 'queries',
+    label: method === 'mentions' ? '@MyBot' : '#router', ok: false, fetched: 0, error: 'X poll failed' }]
+  expect(ctx.state.get(sourcePollRunsKey('x'))).toEqual([{
+    id: expect.any(String), at: expect.any(String), durationMs: expect.any(Number), provider: 'cookie', status: 'error',
+    fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, streams, error: 'X poll failed',
+  }])
+  expect(receive).not.toHaveBeenCalled()
+})
+
+it('keeps the newest 30 polls and leaves history intact when a poll is cancelled', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const { ctx, config, runner } = fixture()
+  const start = Date.parse('2026-12-01T02:00:00.000Z')
+  for (let i = 0; i < 32; i++) {
+    vi.setSystemTime(start + i * 1000)
+    await pollX(ctx, config, runner)
+  }
+  const key = sourcePollRunsKey('x')
+  const history = ctx.state.get(key)!
+  expect(history.map(run => run.at)).toEqual(Array.from({ length: 30 }, (_, i) => new Date(start + (31 - i) * 1000).toISOString()))
+  expect(new Set(history.map(run => run.id)).size).toBe(30)
+  const controller = new AbortController()
+  runner.mentions.mockImplementationOnce(async () => {
+    controller.abort()
+    throw new XCliError(true)
+  })
+  await expect(pollX(ctx, config, runner, controller.signal)).rejects.toMatchObject({ rateLimited: true })
+  await expect(pollX(ctx, config, runner, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(ctx.state.get(key)).toBe(history)
+  expect(runner.whoami).toHaveBeenCalledTimes(33)
 })
 
 it('auto replies only to recorded targets, truncates with the link intact, honors both budgets, and dedupes across service restarts', async () => {
@@ -441,6 +515,10 @@ it('keeps NewsLiquid query-only reading available without a handle and checks id
   await pollX(ctx, idle, runnerFor(ctx, idle))
   ctx.resolveCredential = async () => undefined
   await expect(pollX(ctx, idle, runnerFor(ctx, idle))).rejects.toMatchObject({ missingCredentials: true })
+  expect(ctx.state.get(sourcePollRunsKey('x'))?.[0]).toMatchObject({
+    provider: 'newsliquid', status: 'error', fetched: 0, accepted: 0, streams: [],
+    error: 'Set the NewsLiquid API token before enabling NewsLiquid reading',
+  })
   expect(fetchMock).toHaveBeenCalledTimes(1)
 })
 
@@ -607,4 +685,14 @@ it('delivers fetched mentions and earlier queries even when a later keyword sear
   await expect(pollX(ctx, config, runner)).rejects.toMatchObject({ rateLimited: true, message: 'NewsLiquid rate limit reached' })
   expect(runner.search).toHaveBeenCalledTimes(3)
   expect(receive.mock.calls.map(([item]) => item.id)).toEqual(['x:10', 'x:11'])
+  expect(ctx.state.get(sourcePollRunsKey('x'))).toEqual([{
+    id: expect.any(String), at: expect.any(String), durationMs: expect.any(Number), provider: 'cookie', status: 'partial',
+    fetched: 2, accepted: 2, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, error: 'NewsLiquid rate limit reached',
+    streams: [
+      { stream: 'mentions', label: '@MyBot', ok: true, fetched: 1 },
+      { stream: 'queries', label: '#ok', ok: true, fetched: 1 },
+      { stream: 'queries', label: '#fail', ok: false, fetched: 0, error: 'NewsLiquid is temporarily unavailable (upstream query failed)' },
+      { stream: 'queries', label: '#limit', ok: false, fetched: 0, error: 'NewsLiquid rate limit reached' },
+    ],
+  }])
 })

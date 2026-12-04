@@ -26,7 +26,10 @@ export function storeReads(db: DatabaseSync) {
     return { judged: Number(judged?.n ?? 0), accepted: Number(accepted?.n ?? 0) }
   },
   triggers: (options: { source?: string; filtered?: boolean }, offset = 0, limit = 50): { items: Trigger[]; more: boolean } => {
-    const where = [...(options.source ? ["json_extract(t.value, '$.source') = ?"] : []), ...(options.filtered ? ["json_extract(d.value, '$.filtered') IS NOT NULL"] : [])]
+    const where: string[] = []
+    if (options.source) where.push("json_extract(t.value, '$.source') = ?")
+    if (options.filtered === true) where.push("json_extract(d.value, '$.filtered') IS NOT NULL")
+    if (options.filtered === false) where.push("json_extract(d.value, '$.filtered') IS NULL")
     const rows = db.prepare(`SELECT t.value FROM trigger t LEFT JOIN disposition d ON d.id = t.id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.at DESC LIMIT ? OFFSET ?`).all(...(options.source ? [options.source] : []), limit + 1, offset)
     return { items: rows.slice(0, limit).map(row => JSON.parse(String(row.value)) as Trigger), more: rows.length > limit }
   },

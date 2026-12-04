@@ -1,11 +1,12 @@
 /** X source configuration, inbound trigger conversion, and the shared draft/auto reply path. */
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF, DEFAULT_X_NEWSLIQUID_TOKEN_REF } from '../infra/credentials.ts'
 import { family, record } from '../kv.ts'
 import { XCliError, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRunner, type XTweet } from './x-cli.ts'
 import { parseXCookies } from './x-cookies.ts'
-import type { SourceContext } from './host.ts'
+import { sourcePollRunsKey, type SourceContext, type SourcePollRun, type SourcePollStream } from './host.ts'
 import { isAllowedNewsLiquidBaseUrl, NEWSLIQUID_TOKEN_VALUE, normalizeNewsLiquidBaseUrl, resolveNewsLiquidToken, xNewsLiquidClient } from './x-newsliquid.ts'
 import type { SourceRegistry } from './registry.ts'
 
@@ -158,55 +159,114 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
 }
 
 export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<void> {
-  if (config.readProvider === 'newsliquid' && !config.mentions && !config.queries.length) {
-    await resolveNewsLiquidToken(config.newsliquidTokenRef, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
-    return
-  }
-  const account = await pollIdentity(ctx, config, runner, signal)
   signal?.throwIfAborted()
-  const cookieAccount = config.readProvider === 'newsliquid' && config.accountHandle
-    ? xAccount(ctx.state.get(xAccountKey), config) : undefined
-  const selfAccounts = [account, cookieAccount].filter((item): item is XIdentity => Boolean(item))
-  const seen = new Set(ctx.state.get(seenKey) ?? [])
-  const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
-  const mentions = config.mentions && account ? await runner.mentions(account.handle, signal) : []
-  const addressed = new Set(mentions.map(tweet => tweet.id))
-  const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
-  let queryError: unknown
-  for (const query of config.queries) {
+  const startedAt = Date.now()
+  const excluded = { seen: 0, self: 0, blocked: 0, filtered: 0 }
+  const streams: SourcePollStream[] = []
+  let accepted = 0
+  let status: SourcePollRun['status'] = 'ok'
+  let errorMessage: string | undefined
+
+  async function readStream(stream: SourcePollStream['stream'], label: string, read: () => Promise<XTweet[]>) {
     try {
-      for (const tweet of await runner.search(compileXSearchQuery(query.query), signal)) {
-        if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
-      }
+      const tweets = await read()
+      streams.push({ stream, label, ok: true, fetched: tweets.length })
+      return tweets
     } catch (error) {
-      if (signal?.aborted) throw error
-      if (error instanceof XCliError && (error.rateLimited || error.missingCredentials)) {
-        queryError = error
-        break
-      }
-      queryError ??= error
+      streams.push({ stream, label, ok: false, fetched: 0, error: error instanceof XCliError ? error.message : 'X poll failed' })
+      throw error
     }
   }
-  for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
+
+  try {
+    if (config.readProvider === 'newsliquid' && !config.mentions && !config.queries.length) {
+      await resolveNewsLiquidToken(config.newsliquidTokenRef, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
+      signal?.throwIfAborted()
+      return
+    }
+    const account = await pollIdentity(ctx, config, runner, signal)
     signal?.throwIfAborted()
-    const authorHandle = normalizeHandle(tweet.author.username)
-    if (selfAccounts.some(self => tweet.authorId === self.userId || authorHandle === normalizeHandle(self.handle)) || blocked.has(authorHandle)
-      || seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) continue
-    const conversationId = tweet.conversationId ?? tweet.id
-    const channel = { source: X_SOURCE, thread: `x:${conversationId}`, address: { conversationId, replyToTweetId: tweet.id, authorHandle } }
-    const trigger: Trigger = {
-      id: triggerId(tweet.id), source: X_SOURCE, threads: [{ source: X_SOURCE, id: conversationId }],
-      actor: { source: X_SOURCE, id: authorHandle, username: authorHandle }, human: true,
-      ...addressed.has(tweet.id) ? { addressed: 'mention' as const } : {},
-      at: isoTime(new Date(tweet.createdAt).toISOString()), text: tweet.text, channel, url: tweetUrl(authorHandle, tweet.id),
-      meta: { stream: query ? 'queries' : 'mentions', ...query ? { query: query.query, ...query.repository ? { defaultRepository: query.repository } : {} } : {},
-        ...tweet.inReplyToStatusId ? { parentId: tweet.inReplyToStatusId } : {} },
+    const cookieAccount = config.readProvider === 'newsliquid' && config.accountHandle
+      ? xAccount(ctx.state.get(xAccountKey), config) : undefined
+    const selfAccounts = [account, cookieAccount].filter((item): item is XIdentity => Boolean(item))
+    const seen = new Set(ctx.state.get(seenKey) ?? [])
+    const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
+    const mentions = config.mentions && account
+      ? await readStream('mentions', `@${account.handle.replace(/^@/, '')}`, () => runner.mentions(account.handle, signal)) : []
+    const addressed = new Set(mentions.map(tweet => tweet.id))
+    const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
+    let queryFailure: { error: unknown } | undefined
+    for (const query of config.queries) {
+      signal?.throwIfAborted()
+      try {
+        const tweets = await readStream('queries', query.name || query.query, () => runner.search(compileXSearchQuery(query.query), signal))
+        for (const tweet of tweets) {
+          if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        if (error instanceof XCliError && (error.rateLimited || error.missingCredentials)) {
+          queryFailure = { error }
+          break
+        }
+        queryFailure ??= { error }
+      }
     }
-    await ctx.receive(trigger)
-    seen.add(tweet.id)
-    ctx.state.set(seenKey, [...seen].slice(-2048))
+    signal?.throwIfAborted()
+    for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
+      signal?.throwIfAborted()
+      const authorHandle = normalizeHandle(tweet.author.username)
+      if (selfAccounts.some(self => tweet.authorId === self.userId || authorHandle === normalizeHandle(self.handle))) {
+        excluded.self++
+        continue
+      }
+      if (blocked.has(authorHandle)) {
+        excluded.blocked++
+        continue
+      }
+      if (seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) {
+        excluded.seen++
+        continue
+      }
+      const conversationId = tweet.conversationId ?? tweet.id
+      const channel = { source: X_SOURCE, thread: `x:${conversationId}`, address: { conversationId, replyToTweetId: tweet.id, authorHandle } }
+      const trigger: Trigger = {
+        id: triggerId(tweet.id), source: X_SOURCE, threads: [{ source: X_SOURCE, id: conversationId }],
+        actor: { source: X_SOURCE, id: authorHandle, username: authorHandle }, human: true,
+        ...addressed.has(tweet.id) ? { addressed: 'mention' as const } : {},
+        at: isoTime(new Date(tweet.createdAt).toISOString()), text: tweet.text, channel, url: tweetUrl(authorHandle, tweet.id),
+        meta: { stream: query ? 'queries' : 'mentions', ...query ? { query: query.query, ...query.repository ? { defaultRepository: query.repository } : {} } : {},
+          ...tweet.inReplyToStatusId ? { parentId: tweet.inReplyToStatusId } : {} },
+      }
+      const result = await ctx.receive(trigger)
+      if (result === 'filtered') excluded.filtered++
+      else if (result === 'duplicate') excluded.seen++
+      else accepted++
+      seen.add(tweet.id)
+      ctx.state.set(seenKey, [...seen].slice(-2048))
+    }
+    signal?.throwIfAborted()
+    if (queryFailure) {
+      if (streams.some(stream => stream.ok)) status = 'partial'
+      throw queryFailure.error
+    }
+  } catch (error) {
+    if (status === 'ok') status = 'error'
+    errorMessage = error instanceof XCliError ? error.message : 'X poll failed'
+    throw error
+  } finally {
+    if (!signal?.aborted) {
+      const key = sourcePollRunsKey(X_SOURCE)
+      // If intake fails mid-run, count only entries with a known outcome.
+      const fetched = accepted + excluded.seen + excluded.self + excluded.blocked + excluded.filtered
+      const run: SourcePollRun = {
+        id: randomUUID(), at: new Date(startedAt).toISOString(), durationMs: Math.max(0, Date.now() - startedAt),
+        provider: config.readProvider, status, fetched, accepted, excluded, streams,
+        ...(errorMessage !== undefined ? { error: errorMessage } : {}),
+      }
+      ctx.state.set(key, [run, ...(ctx.state.get(key) ?? [])].slice(0, 30))
+    }
   }
-  if (queryError) throw queryError
 }
 
 /** An actionable HTTP error from draft operations. */

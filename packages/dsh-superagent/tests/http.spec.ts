@@ -8,7 +8,7 @@ import { AgentRegistry } from '../src/app/agents.ts'
 import { AgentMemoryStore } from '../src/app/memory.ts'
 import { Store } from '../src/app/store.ts'
 import { TemplateSessions } from '../src/app/template-sessions.ts'
-import { UserError } from '../src/core/index.ts'
+import { UserError, type Trigger } from '../src/core/index.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
 import type { HttpHost } from '../src/app/http.ts'
@@ -16,6 +16,8 @@ import { GithubConfigSchema } from '../src/deployment.ts'
 import { createCredentialStore } from '../src/infra/credentials.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
+import { sourcePollRunsKey, type SourcePollRun } from '../src/sources/host.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
 import { xAccountKey, xNewsLiquidKey } from '../src/sources/x.ts'
 import { startRuntime } from './fixtures/host.ts'
 
@@ -136,6 +138,55 @@ it('requires DSH owner authentication after the same-origin fence, also off loop
   expect(await state({ cookie: 'owner', host: '203.0.113.128:3095', 'x-orchestrator-request': undefined })).toBe(403)
   expect(await state({ cookie: undefined, host: '203.0.113.128:3095' })).toBe(401)
   expect(ownerRejection(undefined, { headers: {} })).toBe(401)
+})
+
+it('serves source poll activity and the latest accepted and filtered arrivals separately', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'source-status-http-'))
+  const store = new Store(join(dir, 'db'))
+  try {
+    const sources = new SourceRegistry(() => SettingsSchema.parse({ sources: { x: { enabled: true, config: {} } } }))
+    const call = serve({ store, sources, health: {}, configured: () => false, links: () => () => ({}) }, '127.0.0.1', connection)
+    const now = Date.now()
+    const activity: SourcePollRun[] = [{
+      id: 'run-2', at: new Date(now).toISOString(), durationMs: 50, provider: 'newsliquid', status: 'ok',
+      fetched: 2, accepted: 1, excluded: { seen: 0, self: 0, blocked: 0, filtered: 1 },
+      streams: [{ stream: 'queries', label: '#router', ok: true, fetched: 2 }],
+    }, {
+      id: 'run-1', at: new Date(now - 90_000).toISOString(), durationMs: 25, provider: 'newsliquid', status: 'error',
+      fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, streams: [], error: 'X poll failed',
+    }]
+    store.set(sourcePollRunsKey('x'), activity)
+    const actor = { source: 'x', id: 'alice' }
+    const accepted: Trigger = {
+      id: 'x:accepted', source: 'x', at: new Date(now - 1000).toISOString(), threads: [{ source: 'x', id: '1' }],
+      text: 'Router release', human: true, actor, url: 'https://x.com/alice/status/1', meta: { stream: 'queries', query: '#router' },
+    }
+    const withDisposition = (trigger: Trigger, filtered: boolean) => {
+      store.triggers.save(trigger)
+      store.triggers.saveDisposition(trigger.id, { at: trigger.at, fanout: [], ...(filtered ? { filtered: { code: 'not_a_member' } } : {}) })
+    }
+    withDisposition(accepted, false)
+    withDisposition({ ...accepted, id: 'x:old', at: new Date(now - 25 * 3600_000).toISOString() }, false)
+    for (let i = 0; i < 11; i++) {
+      withDisposition({ ...accepted, id: `x:filtered-${i}`, at: new Date(now - i).toISOString(), text: 'Excluded' }, true)
+    }
+    const owner = { cookie: 'owner' }
+    expect(await call('GET', 'sources', undefined, owner)).toMatchObject({ status: 200, body: expect.arrayContaining([expect.objectContaining({
+      id: 'x', activity, stats: { received: 12, filtered: 11, lastAt: activity[0]!.at }, recent: [{
+        id: accepted.id, at: accepted.at, actor: { ...actor, name: { zh: 'alice', en: 'alice' } }, preview: accepted.text,
+        url: accepted.url, stream: 'queries', query: '#router',
+      }], filtered: Array.from({ length: 10 }, (_, i) => expect.objectContaining({ id: `x:filtered-${i}`, reason: { code: 'not_a_member' } })),
+    })]) })
+    for (let i = 0; i < 10; i++) {
+      withDisposition({ ...accepted, id: `x:recent-${i}`, at: new Date(now - 100 - i).toISOString() }, false)
+    }
+    expect(await call('GET', 'sources', undefined, owner)).toMatchObject({ status: 200, body: expect.arrayContaining([
+      expect.objectContaining({ id: 'x', recent: Array.from({ length: 10 }, (_, i) => expect.objectContaining({ id: `x:recent-${i}` })) }),
+    ]) })
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 it('requires an owner and the panel origin for speculative promotion and discard', async () => {

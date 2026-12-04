@@ -1,7 +1,7 @@
-/** Source status view: health, 24-hour trigger counts, and recently filtered or dropped messages per Source instance. */
+/** Source status view with health, poll activity, 24-hour trigger counts, and recent arrivals, filters, and dropped messages. */
 import { threadKey } from '../../core/index.ts'
 import type { Deployment } from '../../deployment.ts'
-import type { Health } from '../../sources/host.ts'
+import { sourcePollRunsKey, type Health } from '../../sources/host.ts'
 import type { SourceInstance } from '../../sources/kind.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import type { SetupProblem } from '../../setup.ts'
@@ -43,15 +43,22 @@ export function sourcesStatus(host: ViewHost, health: HealthMap, setup: SetupSta
   const view = snapshot(host)
   const since = dayAgo()
   const stats = store.read.triggerStats(since)
-  const filtered = (source: string) => store.read.triggers({ source, filtered: true }, 0, 5).items.filter(trigger => trigger.at >= since)
+  const filtered = (source: string) => store.read.triggers({ source, filtered: true }, 0, 10).items.filter(trigger => trigger.at >= since)
     .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
       reason: store.triggers.disposition(trigger.id)?.filtered }))
+  const recent = (source: string) => store.read.triggers({ source, filtered: false }, 0, 10).items.filter(trigger => trigger.at >= since)
+    .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
+      ...(trigger.url ? { url: trigger.url } : {}),
+      ...(typeof trigger.meta.stream === 'string' ? { stream: trigger.meta.stream } : {}),
+      ...(typeof trigger.meta.query === 'string' ? { query: trigger.meta.query } : {}),
+    }))
   const dropped = droppedReplies(host)
   return sources.instances().map(instance => {
     const { health: parts, ...named } = sourceHealth(sources, instance, health)
     const problem = problemOf(instance.id, setup)
     return { ...named, installed: instance.installed, enabled: instance.enabled, state: sourceState(instance, parts, setup), health: parts,
       ...problem ? { problem } : {}, stats: stats[instance.id] ?? { received: 0, filtered: 0, lastAt: '' }, filtered: filtered(instance.id),
+      activity: store.get(sourcePollRunsKey(instance.id)) ?? [], recent: recent(instance.id),
       dropped: dropped.filter(item => item.channel.source === instance.id) }
   })
 }

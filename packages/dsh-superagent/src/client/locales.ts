@@ -1222,6 +1222,7 @@ const TEXT = {
   'healthCode.feishuCliUnset': ['来源已打开，还没有设置机器人的 lark-cli', HEALTH_TEXT.feishuCliUnset],
   'healthCode.feishuBotMissing': ['等待飞书机器人', HEALTH_TEXT.feishuBotMissing],
   'healthCode.telegramTokenUnset': ['来源已打开，还没有设置 Telegram Bot Token', HEALTH_TEXT.telegramTokenUnset],
+  'healthCode.xPollingActive': ['X 轮询运行中', HEALTH_TEXT.xPollingActive],
   'healthCode.pollFailures': ['连续 {count} 次轮询失败，最近一次：{error}', HEALTH_TEXT.pollFailures],
   localTargetLabel: ['目标仓库 / 执行环境', 'Target repository / environment'],
   localTargetAuto: ['自动从内容识别', 'Auto-detect from request'],

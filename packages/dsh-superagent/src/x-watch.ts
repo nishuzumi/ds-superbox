@@ -160,7 +160,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
           await pollX(ctx, config, runnerFor(ctx, config), AbortSignal.any([signal, poll.signal]))
           failures = rateFailures = 0
           readyOnce = true
-          ctx.report(X_SOURCE, { state: 'ready', detail: 'X polling active' })
+          ctx.report(X_SOURCE, health('ready', 'xPollingActive'))
         } catch (error) {
           if (signal.aborted) return
           if (poll.signal.aborted) continue
@@ -176,7 +176,9 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
           if (error instanceof XCliError && error.rateLimited) seconds = Math.min(3600, seconds * 2 ** Math.min(++rateFailures, 7))
           else rateFailures = 0
           if (!readyOnce || failures >= config.failuresBeforeError) {
-            ctx.report(X_SOURCE, health('error', 'pollFailures', { count: String(failures), error: String(error) }))
+            ctx.report(X_SOURCE, health('error', 'pollFailures', {
+              count: String(failures), error: error instanceof XCliError ? error.message : 'X poll failed',
+            }))
           }
         } finally { if (activeAbort === poll) activeAbort = undefined }
       }
