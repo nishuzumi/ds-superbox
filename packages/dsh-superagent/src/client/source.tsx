@@ -1,6 +1,7 @@
 /** Top-bar Sources workspace: list joining live status with configuration, and per-Source detail (settings card, diagnostics). */
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
-import type { GithubRepositoryOption, GithubWebhookStatusView, RepoVmPolicy as RepoPolicyRow, TelegramCredentialView, VmTemplateSummary } from '../app/api.ts'
+import type { GithubRepositoryOption, GithubWebhookStatusView, RepoVmPolicy as RepoPolicyRow, TelegramCredentialView, VmTemplateSummary,
+  XCredentialView } from '../app/api.ts'
 import type { FieldSpec, Localized } from '../sources/kind.ts'
 import { usePoll, type DroppedReply, type SourceStatusRow, type SourceView } from './api.ts'
 import { Button, DisclosureRow, Dot, Icon, InfoTip, Input, Modal, Pill, SegmentedControl, Switch, Tag, type DotState, type TagTone } from './controls.tsx'
@@ -8,7 +9,7 @@ import { SaveBar } from './draft.tsx'
 import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData, type VmOpenIntent } from './provider.tsx'
 import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
-import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { ConfigHistory, Fields, RowsField, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, errorText, healthText, localized, pollErrorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, Section, SetupMessage, StatusHead, When } from './widgets.tsx'
 import { XAccountBar } from './x-account.tsx'
@@ -911,7 +912,44 @@ function XCapabilityRouting({ config, onChange }: { config: Record<string, unkno
   </div>
 }
 
-function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => Promise<void> }) {
+const X_MENTION_HANDLES_MAX = 16
+const X_DEFAULT_POLL_SECONDS = 60
+
+/** X › the handles whose mentions are read, under the mentions switch: a mode badge, the handle table, and how an empty list resolves.
+ * `credentials` comes from the account bar's poll; until it loads, an empty list shows no fallback note. */
+function XMentionHandles({ spec, config, saved, credentials, repositories, onChange }: {
+  spec: Extract<FieldSpec, { type: 'rows' }>; config: Record<string, unknown>; saved: unknown; credentials: XCredentialView | undefined
+  repositories: readonly string[] | undefined; onChange: (next: unknown) => void
+}) {
+  const { t } = usePanel()
+  const rows = Array.isArray(config.mentionHandles) ? config.mentionHandles : []
+  const legacy = typeof config.accountHandle === 'string' ? config.accountHandle.trim().replace(/^@/, '') : ''
+  const cookieHandle = credentials?.account?.handle.replace(/^@/, '')
+  const fallback = rows.length ? undefined : legacy ? 'legacy' : credentials?.configured ? 'cookie' : credentials ? 'missing' : undefined
+  const effective = rows.length || (fallback === 'legacy' || fallback === 'cookie' ? 1 : 0)
+  const newsliquid = xRouting(config).mentions === 'newsliquid'
+  const seconds = typeof config.pollSeconds === 'number' ? config.pollSeconds : X_DEFAULT_POLL_SECONDS
+  const count = rows.length ? <Tag tone="neutral">{t('xMention.count', { count: rows.length })}</Tag>
+    : fallback === 'legacy' ? <Tag tone="neutral">{t('xMention.legacyBadge')}</Tag>
+    : fallback === 'cookie' ? <Tag tone="neutral">{t('xMention.cookieBadge')}</Tag>
+    : fallback === 'missing' ? <Tag tone="warning">{t('xMention.missingBadge')}</Tag> : null
+  return <div className="dt-mention-box" data-x-mention-handles="">
+    <RowsField field={spec} value={rows} saved={saved} labels={{}} refreshLabels={undefined} repositories={repositories} max={X_MENTION_HANDLES_MAX}
+      onChange={onChange} badges={<span className="dt-mention-badges">
+        {count && <span data-x-mention-count={fallback ?? 'list'}>{count}</span>}
+        <span data-x-mention-mode={newsliquid ? 'newsliquid' : 'cookie'}>
+          <Tag tone={newsliquid ? 'info' : 'neutral'}>{t(newsliquid ? 'xMention.modeNewsLiquid' : 'xMention.modeCookie')}</Tag></span>
+      </span>} />
+    {fallback && <p className="dt-mention-note" data-x-mention-fallback={fallback} data-tone={fallback === 'missing' ? 'warning' : undefined}>
+      {fallback === 'legacy' ? t('xMention.legacyNote', { handle: legacy })
+        : fallback === 'cookie' ? cookieHandle ? t('xMention.cookieNoteHandle', { handle: cookieHandle }) : t('xMention.cookieNote')
+        : t('xMention.missingNote')}
+    </p>}
+    {effective > 0 && <small className="dt-mention-foot" data-x-mention-cadence="">{t('xMention.cadence', { seconds })}</small>}
+  </div>
+}
+
+function SourceCard({ source, xCredentials, onSaved }: { source: SourceView; xCredentials?: XCredentialView | undefined; onSaved?: () => Promise<void> }) {
   const { t, call, notify, restart, openVm } = usePanel()
   const { running, reload: reloadPanel } = usePanelData()
   const { settings, reload } = useSettings()
@@ -1163,7 +1201,11 @@ function SourceCard({ source, onSaved }: { source: SourceView; onSaved?: () => P
         onChange={patch => draft.edit({ ...value, config: { ...value.config, ...patch } })} />}
       {source.installed && topFields.map(spec => isX && spec.key === 'readProvider'
         ? <XCapabilityRouting key={spec.key} config={value.config} onChange={config => draft.edit({ ...value, config })} />
-        : field(spec))}
+        : isX && spec.key === 'mentionHandles' && spec.type === 'rows'
+          ? value.config.mentions !== false && <XMentionHandles key={spec.key} spec={spec} config={value.config} saved={saved.config[spec.key]}
+            credentials={xCredentials} repositories={repoChoices}
+            onChange={next => draft.edit({ ...value, config: { ...value.config, [spec.key]: next } })} />
+          : field(spec))}
       {source.installed && advanced.length > 0 && <DisclosureRow icon={<Icon name="settings" />} title={t('advanced')} open={advancedOpen}
         onToggle={() => setAdvancedOpen(!advancedOpen)}>
         <div className="dt-disclosure-body">{advanced.map(field)}</div>
@@ -1408,6 +1450,7 @@ function RecentTriggers({ items }: { items: RecentTrigger[] }) {
       <ul className="dt-list">{items.map(item => {
         const href = httpUrl(item.url)
         const stream = item.stream && (item.stream === 'queries' && item.query ? t('sourceRecentQuery', { query: item.query })
+          : item.stream === 'mentions' && item.mentionHandle ? t('sourceRecentMention', { handle: item.mentionHandle.replace(/^@/, '') })
           : streamKind(t, item.stream))
         return <li key={item.id} className="dt-row" data-recent-trigger={item.id}><Dot state="done" /><div className="dt-row-main">
           <div className="dt-row-title">{actorName(t, item.actor)}{t('labelSeparator')}{readableMarkers(t, item.preview) || t('empty')}</div>
@@ -1591,6 +1634,7 @@ function SourceDetail({ source, status, tab, onSaved }: {
   source: SourceView; status: SourceStatusRow | undefined; tab: SourceTab; onSaved: () => Promise<void>
 }) {
   const { t, navigate } = usePanel()
+  const [xCredentials, setXCredentials] = useState<XCredentialView>()
   const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const page = rootRef.current?.closest<HTMLElement>('.dt-page')
@@ -1608,7 +1652,8 @@ function SourceDetail({ source, status, tab, onSaved }: {
     <SourceHealthStrip source={source} status={status} />
     <SegmentedControl className="dt-source-tabs" label={localized(t, source.title)} options={tabs} value={tab}
       onChange={next => navigate(sourceRoute(source.id, next), true)} />
-    <div hidden={tab !== 'config'}>{source.id === 'x' && source.installed && <XAccountBar revision={source.revision} />}<SourceCard source={source} onSaved={onSaved} />
+    <div hidden={tab !== 'config'}>{source.id === 'x' && source.installed && <XAccountBar revision={source.revision} onView={setXCredentials} />}
+      <SourceCard source={source} xCredentials={xCredentials} onSaved={onSaved} />
       {source.id === 'x' && <section className="dt-x-pending" data-x-pending-drafts="">
         <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>
         <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} />

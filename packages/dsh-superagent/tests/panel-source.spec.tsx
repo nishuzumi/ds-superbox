@@ -369,7 +369,8 @@ it('lists the latest accepted Triggers behind a fold, linking only to http(s) or
   server.sourceRecent = { feishu: [
     { id: 'a1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please fix the build', url: 'https://x.com/alice/status/1',
       stream: 'queries', query: 'magpie' },
-    { id: 'a2', at: '2026-09-23T00:00:00Z', actor: actor('x', 'bob'), preview: 'hello bot', url: 'javascript:alert(1)', stream: 'mentions' }] }
+    { id: 'a2', at: '2026-09-23T00:00:00Z', actor: actor('x', 'bob'), preview: 'hello bot', url: 'javascript:alert(1)', stream: 'mentions' },
+    { id: 'a3', at: '2026-09-22T23:59:00Z', actor: actor('x', 'carol'), preview: 'hey', stream: 'mentions', mentionHandle: 'SuperBoxAgent' }] }
   await mount()
   await click(zh['tab.source'])
   await openSource('feishu')
@@ -380,7 +381,7 @@ it('lists the latest accepted Triggers behind a fold, linking only to http(s) or
   // Folded by default: only the titled count shows.
   expect(runtime.querySelector('[data-recent-trigger]')).toBeNull()
   const fold = [...runtime.querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes(zh.sourceRecentTitle))!
-  expect(fold.textContent).toContain(`${zh.sourceRecentTitle} 2`)
+  expect(fold.textContent).toContain(`${zh.sourceRecentTitle} 3`)
   await click(fold)
   const first = runtime.querySelector('[data-recent-trigger="a1"]')!
   expect(first.querySelector('.dt-row-title')?.textContent).toContain('please fix the build')
@@ -391,6 +392,7 @@ it('lists the latest accepted Triggers behind a fold, linking only to http(s) or
   const second = runtime.querySelector('[data-recent-trigger="a2"]')!
   expect(second.querySelector('.dt-tag')?.textContent).toBe(zh.sourcePollStream_mentions)
   expect(second.querySelector('a')).toBeNull()
+  expect(runtime.querySelector('[data-recent-trigger="a3"] .dt-tag')?.textContent).toBe('提及 · @SuperBoxAgent')
 })
 
 it('reads the settings again as soon as dsh-superagent answers after a save restarted it', async () => {
@@ -612,4 +614,77 @@ it('shows X requests as a filterable log in place of the poll list, expanding on
   expect(detail().querySelector('[data-request-outcome]')?.textContent).toBe(zh['reqlog.sent'])
   await click(find(zh['reqlog.collapse'], '[data-request-detail] button'))
   expect(runtime.querySelector('[data-request-detail]')).toBeNull()
+})
+
+it('edits X mention handles under the mentions switch, with live mode and fallback badges, and saves them', async () => {
+  installX()
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, x: { enabled: true,
+    config: { readProvider: 'newsliquid', mentions: true } } } }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const box = () => document.querySelector<HTMLElement>('[data-x-mention-handles]')
+  const count = () => box()!.querySelector('[data-x-mention-count]')
+  // No cookies, no legacy handle, nothing listed: a warning asks for a handle; no cadence line yet.
+  expect(count()?.getAttribute('data-x-mention-count')).toBe('missing')
+  expect(count()?.textContent).toBe(zh['xMention.missingBadge'])
+  expect(box()!.querySelector('[data-x-mention-fallback="missing"]')?.textContent).toBe(zh['xMention.missingNote'])
+  expect(box()!.querySelector('[data-x-mention-cadence]')).toBeNull()
+  expect(box()!.querySelector('[data-x-mention-mode]')?.textContent).toBe(zh['xMention.modeNewsLiquid'])
+
+  const add = () => [...box()!.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === zh.addRow)!
+  const handles = () => [...box()!.querySelectorAll<HTMLInputElement>('.dt-rows-item input[aria-label="X 账号（如 @my_bot）"]')]
+  await click(add())
+  await click(add())
+  await type(handles()[0]!, '@SuperBoxAgent')
+  await type(handles()[1]!, '@MagpieAI')
+  expect(count()?.textContent).toBe('2 个账号')
+  expect(box()!.querySelector('[data-x-mention-fallback]')).toBeNull()
+  expect(box()!.querySelector('[data-x-mention-cadence]')?.textContent).toBe(zh['xMention.cadence'].replace('{seconds}', '60'))
+
+  // The mode badge follows the mentions provider in the routing list.
+  await click(segment('mentions', 'Cookie'))
+  expect(box()!.querySelector('[data-x-mention-mode]')?.getAttribute('data-x-mention-mode')).toBe('cookie')
+  expect(box()!.querySelector('[data-x-mention-mode]')?.textContent).toBe(zh['xMention.modeCookie'])
+  await click(segment('mentions', 'NewsLiquid'))
+  expect(box()!.querySelector('[data-x-mention-mode]')?.getAttribute('data-x-mention-mode')).toBe('newsliquid')
+
+  await click(box()!.querySelectorAll<HTMLElement>('.dt-rows-item button')[1]!)
+  expect(count()?.textContent).toBe('1 个账号')
+  await xSubmit()
+  expect(server.requests.filter(request => request.path === 'settings/source:x' && request.method === 'PUT').at(-1)?.body).toMatchObject({
+    value: { config: { mentionHandles: [{ handle: '@SuperBoxAgent' }] } } })
+
+  // Turning mentions off hides the list.
+  await click(document.querySelector<HTMLElement>(`[role="switch"][aria-label="接收提及"]`)!)
+  expect(box()).toBeNull()
+})
+
+it('caps X mention handles at sixteen and explains an empty list from the legacy handle or the Cookie account', async () => {
+  installX()
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, x: { enabled: true,
+    config: { mentions: true, accountHandle: 'legacy_bot' } } } }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const box = () => document.querySelector<HTMLElement>('[data-x-mention-handles]')!
+  expect(box().querySelector('[data-x-mention-fallback]')?.textContent).toBe('留空时沿用旧配置 @legacy_bot 查询提及。')
+  expect(box().querySelector('[data-x-mention-mode]')?.getAttribute('data-x-mention-mode')).toBe('cookie')
+  expect(box().querySelector('[data-x-mention-cadence]')).not.toBeNull()
+
+  server.settings.sources.x = { enabled: true, config: { mentions: true,
+    mentionHandles: Array.from({ length: 16 }, (_, n) => ({ handle: `bot${n}` })) } }
+  server.xAccount = { handle: 'agent', userId: '123', isBlueVerified: false, maxReplyLength: 280, checkedAt: '2026-12-04T00:00:00Z' }
+  await remount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  expect(box().querySelector('[data-x-mention-count]')?.textContent).toBe('16 个账号')
+  expect([...box().querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === zh.addRow)?.disabled).toBe(true)
+
+  server.settings.sources.x = { enabled: true, config: { mentions: true } }
+  await remount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  expect(box().querySelector('[data-x-mention-count]')?.textContent).toBe(zh['xMention.cookieBadge'])
+  expect(box().querySelector('[data-x-mention-fallback="cookie"]')?.textContent).toBe('留空时自动沿用 Cookie 登录账号 @agent 查询提及。')
 })

@@ -36,11 +36,14 @@ function label(t: T, reason: Reason): string {
   return written
 }
 export const setupText = (t: T, problem: Pick<SetupProblem, 'code' | 'values'>): string => t(`setup.${problem.code}`, problem.values)
+// Poll errors keyed by the server's exact message; the legacy mentions-target message stays for health recorded before the multi-handle change.
 const POLL_ERROR_KEYS: Record<string, DshSuperagentKey> = {
   'NewsLiquid is temporarily unavailable (upstream query failed)': 'xError.newsliquidTransient',
   'NewsLiquid rate limit reached': 'xError.newsliquidRateLimited',
   'NewsLiquid rejected the API token': 'xError.newsliquidRejected',
   'NewsLiquid request timed out': 'xError.newsliquidTimeout',
+  'Configure X cookies or add at least one X handle to monitor mentions': 'xError.mentionTargetMissing',
+  'Configure X cookies or set an X handle to monitor mentions with NewsLiquid': 'xError.mentionTargetMissing',
   'Set the NewsLiquid API token before enabling NewsLiquid reading': 'xError.newsliquidMissingToken',
   'X rate limit reached': 'xError.rateLimited',
 }

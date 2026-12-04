@@ -253,11 +253,14 @@ type Row = Record<string, string>
 type Column = Extract<FieldSpec, { type: 'rows' }>['columns'][number]
 const ROWS_SHOWN = 6
 const byName = ([, a]: [string, string], [, b]: [string, string]) => a.localeCompare(b)
-function RowsField({ field, value, saved, onChange, labels, refreshLabels, repositories }: {
+/** Compact table editor for a `rows` field; `badges` replaces the row count in the head, `max` disables adding past that many rows. */
+export function RowsField({ field, value, saved, onChange, labels, refreshLabels, repositories, badges, max }: {
   field: Extract<FieldSpec, { type: 'rows' }>; value: unknown; saved: unknown; onChange: (next: unknown) => void; labels: Record<string,
     string>
   refreshLabels: (() => Promise<string[]>) | undefined
   repositories?: readonly string[] | undefined
+  badges?: ReactNode
+  max?: number
 }) {
   const { t, notify } = usePanel()
   const [open, setOpen] = useState(false)
@@ -315,12 +318,13 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels, repos
   }
   return <div className="dt-field">
     <div className="dt-subhead">
-      <span className="dt-field-head">{label}{hint && <InfoTip text={hint} />}<span className="dt-count">{rows.length || ''}</span></span>
+      <span className="dt-field-head">{label}{hint && <InfoTip text={hint} />}{badges ?? <span className="dt-count">{rows.length || ''}</span>}</span>
       <span className="dt-subhead-actions">
         {key.type === 'text' && key.refresh && refreshLabels && <Button variant="ghost" size="sm" className={refresh.busy ? 'dt-btn-busy'
           : undefined} icon={<Icon name="refresh" />}
           disabled={refresh.busy} aria-busy={refresh.busy} onClick={() => { void refresh.run() }}>{localized(t, key.refresh)}</Button>}
-        <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={() => { setOpen(true); onChange([...rows,
+        <Button variant="ghost" size="sm" icon={<Icon name="plus" />} disabled={max !== undefined && rows.length >= max}
+          onClick={() => { setOpen(true); onChange([...rows,
           blank]) }}>{t('addRow')}</Button>
       </span>
     </div>
