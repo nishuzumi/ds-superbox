@@ -50,6 +50,7 @@ export function sourcesStatus(host: ViewHost, health: HealthMap, setup: SetupSta
     .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
       ...(trigger.url ? { url: trigger.url } : {}),
       ...(typeof trigger.meta.stream === 'string' ? { stream: trigger.meta.stream } : {}),
+      ...(typeof trigger.meta.mentionHandle === 'string' ? { mentionHandle: trigger.meta.mentionHandle } : {}),
       ...(typeof trigger.meta.query === 'string' ? { query: trigger.meta.query } : {}),
     }))
   const dropped = droppedReplies(host)

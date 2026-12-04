@@ -7,10 +7,10 @@ import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema, allowedSender } from '../src/policy.ts'
 import type { ChannelRef, OutboundMessage, ReceiveResult, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
-import { sourcePollRunsKey, sourceRequestLogsKey, type Health, type SourceContext } from '../src/sources/host.ts'
+import { sourcePollRunsKey, sourceRequestLogsKey, type Health, type SourceContext, type SourcePollStream } from '../src/sources/host.ts'
 import { XCliError, xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
 import { isAllowedNewsLiquidBaseUrl, xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
-import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, X_SEARCH_INTERVAL_MS, XConfigSchema, xAccountKey, xDraftServices, xProviders, xReplies, xTextLength } from '../src/sources/x.ts'
+import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, X_SEARCH_INTERVAL_MS, XConfigSchema, xAccountKey, xDraftServices, xMentionTargets, xProviders, xReplies, xTextLength } from '../src/sources/x.ts'
 import { apply as applyX, xKind } from '../src/x-watch.ts'
 
 afterEach(() => {
@@ -25,6 +25,7 @@ function fixture(raw: unknown = {}) {
   const receive = vi.fn((t: Trigger): ReceiveResult | undefined => { triggers.set(t.id, t); return undefined })
   const ctx = {
     config: () => config,
+    resolveCredential: async (ref: string) => [config.authTokenRef, config.ct0Ref].includes(ref) ? 'fixture-cookie' : undefined,
     receive,
     triggers: { get: (id: string) => triggers.get(id) },
     state: { get: <V>(key: Key<V>) => values.get(key) as V | undefined,
@@ -204,9 +205,9 @@ it('records deduplicated poll totals with mutually exclusive intake outcomes', a
   expect(receive.mock.calls.map(([item]) => item.id)).toEqual(['x:5', 'x:6', 'x:7'])
   expect(ctx.state.get(key)).toEqual([{
     id: expect.any(String), at, durationMs: 250, provider: 'cookie', status: 'ok',
-    fetched: 7, accepted: 1, excluded: { seen: 3, self: 1, blocked: 1, filtered: 1 },
+    fetched: 8, accepted: 1, excluded: { seen: 4, self: 1, blocked: 1, filtered: 1 },
     streams: [
-      { stream: 'mentions', provider: 'cookie', label: '@MyBot', ok: true, fetched: 4 },
+      { stream: 'mentions', provider: 'cookie', label: '@mybot', ok: true, fetched: 4 },
       { stream: 'queries', provider: 'cookie', label: 'Router', ok: true, fetched: 4 },
     ],
   }, previous])
@@ -218,10 +219,11 @@ it.each(['whoami', 'mentions', 'search'] as const)('records a sanitized failure 
   runner[method].mockRejectedValueOnce(raw)
 
   await expect(pollX(ctx, config, runner)).rejects.toBe(raw)
-  const streams = method === 'whoami' ? [] : [{ stream: method === 'mentions' ? 'mentions' : 'queries',
-    provider: 'cookie', label: method === 'mentions' ? '@MyBot' : '#router', ok: false, fetched: 0, error: 'X poll failed' }]
+  const streams: SourcePollStream[] = method === 'whoami' ? [] : [{ stream: method === 'mentions' ? 'mentions' : 'queries',
+    provider: 'cookie', label: method === 'mentions' ? '@mybot' : '#router', ok: false, fetched: 0, error: 'X poll failed' }]
+  if (method === 'mentions') streams.push({ stream: 'queries', provider: 'cookie', label: '#router', ok: true, fetched: 0 })
   expect(ctx.state.get(sourcePollRunsKey('x'))).toEqual([{
-    id: expect.any(String), at: expect.any(String), durationMs: expect.any(Number), provider: 'cookie', status: 'error',
+    id: expect.any(String), at: expect.any(String), durationMs: expect.any(Number), provider: 'cookie', status: method === 'mentions' ? 'partial' : 'error',
     fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, streams, error: 'X poll failed',
   }])
   expect(receive).not.toHaveBeenCalled()
@@ -465,17 +467,12 @@ it('polls NewsLiquid mentions and queries and reads thread context with an expli
     const body = JSON.parse(String(init!.body))
     if (String(url).endsWith('twitter_user_info')) return Response.json({ data: newsUser })
     if (String(url).endsWith('twitter_tweet_by_id')) return Response.json({ data: newsPost('2') })
-    if (body.mentionUser === 'NewsBot') return Response.json({ data: [newsPost('2'), { ...newsPost('4'), userIdStr: '11' }] })
+    if (body.mentionUser === 'newsbot') return Response.json({ data: [newsPost('2'), { ...newsPost('4'), userIdStr: '11' }] })
     return Response.json({ data: [newsPost('3')] })
   })
   vi.stubGlobal('fetch', fetchMock)
   await pollX(ctx, config, runnerFor(ctx, config))
   expect(ctx.state.get(xAccountKey)).toBeUndefined()
-  const cookieProfile = { refs: { authTokenRef: 'X_AUTH_TOKEN', ct0Ref: 'X_CT0' },
-    account: { handle: 'CookieBot', userId: '30', isBlueVerified: false, maxReplyLength: 280 as const, checkedAt: new Date().toISOString() } }
-  ctx.state.set(xAccountKey, cookieProfile)
-  await pollX(ctx, config, runnerFor(ctx, config))
-  expect(ctx.state.get(xAccountKey)).toBe(cookieProfile)
   expect(receive.mock.calls.map(([trigger]) => trigger)).toMatchObject([
     { id: 'x:2', addressed: 'mention', meta: { stream: 'mentions' } },
     { id: 'x:3', meta: { stream: 'queries', query: '#router' } },
@@ -484,7 +481,7 @@ it('polls NewsLiquid mentions and queries and reads thread context with an expli
   const trigger = triggers.get('x:2')!
   expect(await kind.threadContext!.read({} as never, trigger, 'thread', undefined, config)).toMatchObject({ messages: [{ id: '2', text: 'X post 2' }] })
   expect(fetchMock.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
-    'twitter_user_info', 'twitter_search', 'twitter_search', 'twitter_search', 'twitter_search', 'twitter_tweet_by_id',
+    'twitter_user_info', 'twitter_search', 'twitter_search', 'twitter_tweet_by_id',
   ])
   expect(resolve.mock.calls.flat()).toContain('OPENNEWS_TOKEN')
 })
@@ -499,7 +496,7 @@ it('keeps NewsLiquid query-only reading available without a handle and checks id
   expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'x:2', meta: { stream: 'queries', query: '#router' } }))
   expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([{ query: '#router', product: 'Latest', maxResults: 20 }])
   await expect(pollX(ctx, { ...config, queries: [] }, runner)).rejects.toMatchObject({
-    missingCredentials: true, message: 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid',
+    missingCredentials: true, message: 'Configure X cookies or add at least one X handle to monitor mentions',
   })
   const idle = { ...config, queries: [], mentions: false, accountHandle: 'NewsBot' }
   await pollX(ctx, idle, runnerFor(ctx, idle))
@@ -534,7 +531,7 @@ else process.exit(2)
     await pollX(ctx, config, runnerFor(ctx, config))
     expect(ctx.state.get(xAccountKey)?.account.handle).toBe('CookieBot')
     expect(readFileSync(calls, 'utf8')).toBe('whoami --json\n')
-    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).mentionUser)).toEqual(['CookieBot', 'CookieBot'])
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).mentionUser)).toEqual(['cookiebot', 'cookiebot'])
     const replies = xReplies(ctx, () => true)
     const message: OutboundMessage = { id: 'reply-1', channel: triggers.get('x:2')!.channel!, kind: 'reply', text: 'Hello' }
     if (replyMode === 'draft') await replies.outbound(message)
@@ -585,16 +582,15 @@ it('handles NewsLiquid null empty search results, ignores zero sentinel IDs, and
   expect(fetchMock).toHaveBeenCalledTimes(3)
 })
 
-it('filters dual-account cookie replies, ignores stale cached identity after cookie removal, and forwards thread abort signal', async () => {
+it('filters the cookie reply account when monitoring a different handle, clears stale identity, and forwards thread abort signals', async () => {
   const { ctx, config, receive, triggers } = fixture({ readProvider: 'newsliquid', cli: '/nonexistent/twitter', accountHandle: '@NewsBot',
     queries: [{ query: '#router' }] })
-  ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : undefined
+  ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : 'fixture-cookie'
   ctx.state.set(xAccountKey, { refs: { authTokenRef: 'X_AUTH_TOKEN', ct0Ref: 'X_CT0' },
     account: { handle: 'SupportBot', userId: '30', isBlueVerified: false, maxReplyLength: 280, checkedAt: new Date().toISOString() } })
-  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
     const body = JSON.parse(String(init!.body))
-    if (String(url).endsWith('twitter_user_info')) return Response.json({ data: newsUser })
-    if (body.mentionUser === 'NewsBot') return Response.json({ data: [newsPost('2'), { ...newsPost('6'), userScreenName: 'SupportBot', userIdStr: '30' }] })
+    if (body.mentionUser === 'newsbot') return Response.json({ data: [newsPost('2'), { ...newsPost('6'), userScreenName: 'SupportBot', userIdStr: '30' }] })
     return Response.json({ data: [{ ...newsPost('7'), userScreenName: 'other', userIdStr: '30' }] })
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -672,7 +668,7 @@ it('delivers fetched mentions and earlier queries even when a later keyword sear
     id: expect.any(String), at: expect.any(String), durationMs: expect.any(Number), provider: 'cookie', status: 'partial',
     fetched: 2, accepted: 2, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 }, error: 'NewsLiquid rate limit reached',
     streams: [
-      { stream: 'mentions', provider: 'cookie', label: '@MyBot', ok: true, fetched: 1 },
+      { stream: 'mentions', provider: 'cookie', label: '@mybot', ok: true, fetched: 1 },
       { stream: 'queries', provider: 'cookie', label: '#ok', ok: true, fetched: 1 },
       { stream: 'queries', provider: 'cookie', label: '#fail', ok: false, fetched: 0, error: 'NewsLiquid is temporarily unavailable (upstream query failed)' },
       { stream: 'queries', provider: 'cookie', label: '#limit', ok: false, fetched: 0, error: 'NewsLiquid rate limit reached' },
@@ -699,28 +695,26 @@ it('routes each mixed-mode request and attributes overlapping intake to the firs
       account: { handle: 'CookieBot', userId: '30', isBlueVerified: false, maxReplyLength: 280, checkedAt: new Date().toISOString() } })
     ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : `fixture-${ref.toLowerCase()}`
     const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ data: newsUser }))
       .mockResolvedValueOnce(Response.json({ data: [newsPost('2')] }))
       .mockResolvedValueOnce(Response.json({ data: newsPost('2') }))
     vi.stubGlobal('fetch', fetchMock)
     const runner = runnerFor(ctx, config)
     await pollX(ctx, config, runner)
-    expect(receive.mock.calls.map(([post]) => post.id)).toEqual(['x:2', 'x:3'])
+    expect(receive.mock.calls.map(([post]) => post.id)).toEqual(['x:3', 'x:2'])
     expect((await runner.thread('2')).map(post => post.id)).toEqual(['2'])
     expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
-      '/open/twitter_user_info', '/open/twitter_search', '/open/twitter_tweet_by_id',
+      '/open/twitter_search', '/open/twitter_tweet_by_id',
     ])
     const logs = ctx.state.get(sourceRequestLogsKey('x'))!
     expect(logs).toMatchObject([
       { capability: 'thread', provider: 'newsliquid', statusCode: 200 },
       { capability: 'search', provider: 'cookie', exitCode: 0, outcome: { fetched: 3, accepted: 1, excluded: { seen: 1, self: 1, blocked: 0, filtered: 0 } } },
       { capability: 'mentions', provider: 'newsliquid', statusCode: 200, outcome: { fetched: 1, accepted: 1, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 } } },
-      { capability: 'identity', provider: 'newsliquid', statusCode: 200 },
     ])
     expect(JSON.stringify(logs)).not.toContain(newsToken)
     ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : undefined
     await expect(runnerFor(ctx, config).search('#router')).rejects.toMatchObject({ missingCredentials: true })
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -778,7 +772,7 @@ it('preserves outcome conservation on abort, omits outcome on failed streams, po
   await expect(pollX(ctx, config, runnerFor(ctx, config), controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
   const logs = ctx.state.get(sourceRequestLogsKey('x')) ?? []
   const mentionLog = logs.find(entry => entry.capability === 'mentions')
-  expect(mentionLog?.argSummary).toBe('@NewsBot')
+  expect(mentionLog?.argSummary).toBe('@newsbot')
   expect(mentionLog?.outcome).toEqual({ fetched: 1 })
 
   // Failed search stream should not have an empty outcome attached
@@ -804,4 +798,73 @@ it('preserves outcome conservation on abort, omits outcome on failed streams, po
   vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [] })))
   await pollX(ctx2, config2, runnerFor(ctx2, config2))
   expect(ctx2.state.get(xAccountKey)).toBeUndefined()
+})
+
+it('normalizes mention targets, keeps the first row and falls back to legacy and Cookie handles', () => {
+  const config = XConfigSchema.parse({ accountHandle: '@Legacy', mentionHandles: [
+    { handle: ' @SUPERBoxAgent ', repository: ' org/box ', name: ' Box ' }, '@SuperBoxAgent', '@MagpieAI',
+  ] })
+  expect(config.mentionHandles[2]).toEqual({ handle: 'magpieai' })
+  expect(xMentionTargets(config, 'CookieBot')).toEqual([
+    { handle: 'superboxagent', repository: 'org/box', name: 'Box' }, { handle: 'magpieai' },
+  ])
+  expect(xMentionTargets({ ...config, mentionHandles: [] }, 'CookieBot')).toEqual([{ handle: 'legacy' }])
+  const empty = XConfigSchema.parse({ accountHandle: ' ' })
+  expect(xMentionTargets(empty, '@CookieBot')).toEqual([{ handle: 'cookiebot' }])
+  expect(xMentionTargets(empty)).toEqual([])
+  expect(XConfigSchema.safeParse({ mentionHandles: Array(17).fill('bot') }).success).toBe(false)
+  expect(XConfigSchema.safeParse({ mentionHandles: [{ handle: 'invalid-handle' }] }).success).toBe(false)
+})
+
+it.each([false, true])('paces NewsLiquid mention targets and keyword searches without Cookie (first stream fails: %s)', async fail => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const start = Date.now()
+  const { ctx, config, triggers } = fixture({ readProvider: 'newsliquid', cli: '/nonexistent/twitter', mentionHandles: [
+    { handle: '@SuperBoxAgent', repository: 'org/box', name: 'Box' }, { handle: '@MagpieAI', repository: 'org/magpie' },
+  ], queries: [{ query: 'agent', repository: 'org/keywords' }] })
+  ctx.resolveCredential = async ref => ref === config.newsliquidTokenRef ? newsToken : undefined
+  const calls: unknown[] = []
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    const body = JSON.parse(String(init!.body))
+    calls.push([Date.now() - start, new URL(String(url)).pathname, init?.method, body])
+    if (body.mentionUser === 'superboxagent') return fail ? Response.json({ error: 'Bad search' }, { status: 400 })
+      : Response.json({ data: [newsPost('2')] })
+    return Response.json({ data: body.mentionUser ? [newsPost('2'), newsPost('3')] : [newsPost('3'), newsPost('4')] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const runner = runnerFor(ctx, config)
+  const cookieIdentity = vi.spyOn(runner, 'cookieIdentity')
+  const poll = pollX(ctx, config, runner, undefined, X_SEARCH_INTERVAL_MS)
+  const result = fail ? expect(poll).rejects.toThrow(/NewsLiquid/) : expect(poll).resolves.toBeUndefined()
+  await vi.advanceTimersByTimeAsync(2 * X_SEARCH_INTERVAL_MS)
+  await result
+  expect(cookieIdentity).not.toHaveBeenCalled()
+  expect(calls).toEqual([
+    [0, '/open/twitter_search', 'POST', { mentionUser: 'superboxagent', excludeRetweets: true, product: 'Latest', maxResults: 20 }],
+    [60_000, '/open/twitter_search', 'POST', { mentionUser: 'magpieai', excludeRetweets: true, product: 'Latest', maxResults: 20 }],
+    [120_000, '/open/twitter_search', 'POST', { query: 'agent', product: 'Latest', maxResults: 20 }],
+  ])
+  expect(triggers.get('x:2')).toMatchObject({ addressed: 'mention', meta: { stream: 'mentions',
+    mentionHandle: fail ? 'magpieai' : 'superboxagent', defaultRepository: fail ? 'org/magpie' : 'org/box' } })
+  expect(triggers.get('x:3')).toMatchObject({ addressed: 'mention', meta: { stream: 'mentions',
+    mentionHandle: 'magpieai', defaultRepository: 'org/magpie', query: 'agent' } })
+  expect(ctx.state.get(sourceRequestLogsKey('x'))?.map(log => log.outcome)).toEqual([
+    { fetched: 2, accepted: 1, excluded: { seen: 1, self: 0, blocked: 0, filtered: 0 } },
+    { fetched: 2, accepted: fail ? 2 : 1, excluded: { seen: fail ? 0 : 1, self: 0, blocked: 0, filtered: 0 } },
+    fail ? undefined : { fetched: 1, accepted: 1, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 } },
+  ])
+  expect(ctx.state.get(sourcePollRunsKey('x'))?.[0]).toMatchObject({ status: fail ? 'partial' : 'ok',
+    fetched: fail ? 4 : 5, accepted: 3, excluded: { seen: fail ? 1 : 2, self: 0, blocked: 0, filtered: 0 },
+    streams: [{ label: 'Box', ok: !fail }, { label: '@magpieai', ok: true }, { label: 'agent', ok: true }] })
+})
+
+it('filters the Cookie login account while accepting posts by another monitored handle', async () => {
+  const { ctx, config, runner, triggers } = fixture({ mentionHandles: ['@SuperBoxAgent', '@MagpieAI'] })
+  runner.whoami.mockResolvedValue({ handle: 'SuperBoxAgent', userId: '11', isBlueVerified: false, maxReplyLength: 280 })
+  runner.mentions.mockResolvedValueOnce([tweet('2', 'MagpieAI', '44')]).mockResolvedValueOnce([tweet('3', 'SuperBoxAgent', '11')])
+  await pollX(ctx, config, runner)
+  expect(runner.mentions.mock.calls.map(([handle]) => handle)).toEqual(['superboxagent', 'magpieai'])
+  expect([...triggers.keys()]).toEqual(['x:2'])
+  expect(ctx.state.get(xAccountKey)?.account.handle).toBe('SuperBoxAgent')
+  expect(ctx.state.get(sourcePollRunsKey('x'))?.[0]).toMatchObject({ fetched: 2, accepted: 1, excluded: { self: 1 } })
 })

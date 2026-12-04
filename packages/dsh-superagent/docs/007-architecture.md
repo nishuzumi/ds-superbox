@@ -440,7 +440,7 @@ Minimal ACP profiles use `danger-full-access` and `never` for DSH sandbox mode a
 | `src/sources/telegram-dsh-im.ts` | Telegram protocol and UX layer adapted from `@xmanrui/dsh-im` (MIT): Rich Markdown / HTML / plain fallback splitting, per-chat send budget and `429 retry_after` backoff, `👀` status reactions, `typing` keepalives, scoped BotCommand menus, and instant gateway slash commands |
 | `src/sources/x-cli.ts` | Host-only `twitter-cli` subprocess adapter with per-call credentials and sanitized failures |
 | `src/sources/x-newsliquid.ts` | NewsLiquid REST adapter for X identity, searches, mentions, and parent thread context |
-| `src/sources/x.ts` | X trigger ingestion, reply target checks, rate limits, and persistent drafts |
+| `src/sources/x.ts` | X trigger ingestion, sequential mention and keyword searches with first-stream intake attribution, reply target checks, rate limits, and persistent drafts |
 | `src/x-watch.ts` | Optional X source plugin, polling, policy fields, and bounded thread context |
 | `src/vm-env.ts` | A ticket's variables in its worker's shell through DSH's shellEnv: the declared keys, the file the hub writes beside a ticket directory in a VM (`<root>/.superagent/env/<name>.json`) and its reader, and the plugin `dsh-superagent/vm-env` loaded by a minimal VM's ACP profile; imports only Node's own modules; the same plugin sends each step event its Sessions commit (step start and end, model message with usage, tool call and result) on the ACP stream as `_dsh_superagent/event` |
 | `src/web-search.ts` | ACP web search plugin. Reads the active Session's model, live provider settings and credentials, then collects native web search citations through the model route. |

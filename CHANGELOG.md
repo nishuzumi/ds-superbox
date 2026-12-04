@@ -8,6 +8,7 @@ All notable changes to `ds-superbox` (npm `ds-superbox`, `truebot`; GHCR `ds-sup
 - Cache pnpm dependencies in CI and let manual GitHub releases use revised changelog entries from the selected branch.
 - Add an opt-in X source with draft review and automatic replies to recorded conversations.
 - Configure X read providers per capability and inspect the latest 30 redacted X requests with intake counts.
+- Monitor mentions for multiple X handles with optional per-handle repository routing and support for NewsLiquid reads without Cookies.
 - Notify a ticket's original channel when GitHub publishes a release containing its merged pull request.
 
 ## [0.1.1] - 2026-12-01
