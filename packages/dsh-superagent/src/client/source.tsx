@@ -10,7 +10,7 @@ import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData, type VmOpenIntent } from './provider.tsx'
 import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, RowsField, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
-import { actorName, errorText, healthText, localized, pollErrorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
+import { actorName, errorText, healthText, isLocalizedPollError, localized, pollErrorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, Section, SetupMessage, StatusHead, When } from './widgets.tsx'
 import { XAccountBar } from './x-account.tsx'
 import { XDraftList } from './x-drafts.tsx'
@@ -1202,7 +1202,7 @@ function SourceCard({ source, xCredentials, onSaved }: { source: SourceView; xCr
       {source.installed && topFields.map(spec => isX && spec.key === 'readProvider'
         ? <XCapabilityRouting key={spec.key} config={value.config} onChange={config => draft.edit({ ...value, config })} />
         : isX && spec.key === 'mentionHandles' && spec.type === 'rows'
-          ? value.config.mentions !== false && <XMentionHandles key={spec.key} spec={spec} config={value.config} saved={saved.config[spec.key]}
+          ? value.config.mentions === true && <XMentionHandles key={spec.key} spec={spec} config={value.config} saved={saved.config[spec.key]}
             credentials={xCredentials} repositories={repoChoices}
             onChange={next => draft.edit({ ...value, config: { ...value.config, [spec.key]: next } })} />
           : field(spec))}
@@ -1323,7 +1323,7 @@ function SourceHealthStrip({ source, status }: { source: SourceView; status: Sou
     </div>
     {problem && <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p>}
     {notes.map(item => <p key={item.name} className={item.state === 'error' ? 'dt-error dt-clamp' : 'dt-hint dt-clamp'}>
-      {valueLabel(t, 'health', item.name)}{t('labelSeparator')}<span className={item.code ? undefined : 'dt-mono'}>{healthText(t, item)}</span>
+      {valueLabel(t, 'health', item.name)}{t('labelSeparator')}<span className={item.code || isLocalizedPollError(item.detail) ? undefined : 'dt-mono'}>{healthText(t, item)}</span>
     </p>)}
   </>
 }
@@ -1616,7 +1616,7 @@ function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | u
     {status && status.health.length > 0 && <ul className="dt-list" aria-label={t('sourceHealthTitle')}>
       {status.health.map(item => <li key={item.name} className="dt-row"><Dot state={HEALTH_DOTS[item.state]} /><div className="dt-row-main">
         <div className="dt-row-title">{valueLabel(t, 'health', item.name)}</div>
-        <div className="dt-row-meta"><span className={item.code ? undefined : 'dt-mono'}>{healthText(t, item)}</span></div>
+        <div className="dt-row-meta"><span className={item.code || isLocalizedPollError(item.detail) ? undefined : 'dt-mono'}>{healthText(t, item)}</span></div>
       </div></li>)}
     </ul>}
     {logged ? requests.length > 0 && <RequestLogs logs={requests} />
@@ -1633,8 +1633,10 @@ function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | u
 function SourceDetail({ source, status, tab, onSaved }: {
   source: SourceView; status: SourceStatusRow | undefined; tab: SourceTab; onSaved: () => Promise<void>
 }) {
-  const { t, navigate } = usePanel()
-  const [xCredentials, setXCredentials] = useState<XCredentialView>()
+  const { t, call, navigate } = usePanel()
+  const isX = source.id === 'x' && source.installed
+  const xCreds = usePoll(() => isX ? call('GET credentials/x') : Promise.resolve(null), [call, isX, source.revision], 15000, isX ? 'credentials:x' : undefined)
+  const xCredentials = xCreds.data ?? undefined
   const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const page = rootRef.current?.closest<HTMLElement>('.dt-page')
@@ -1652,7 +1654,7 @@ function SourceDetail({ source, status, tab, onSaved }: {
     <SourceHealthStrip source={source} status={status} />
     <SegmentedControl className="dt-source-tabs" label={localized(t, source.title)} options={tabs} value={tab}
       onChange={next => navigate(sourceRoute(source.id, next), true)} />
-    <div hidden={tab !== 'config'}>{source.id === 'x' && source.installed && <XAccountBar revision={source.revision} onView={setXCredentials} />}
+    <div hidden={tab !== 'config'}>{isX && <XAccountBar data={xCredentials} error={xCreds.error} reload={xCreds.reload} />}
       <SourceCard source={source} xCredentials={xCredentials} onSaved={onSaved} />
       {source.id === 'x' && <section className="dt-x-pending" data-x-pending-drafts="">
         <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>

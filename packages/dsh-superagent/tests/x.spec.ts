@@ -804,7 +804,9 @@ it('normalizes mention targets, keeps the first row and falls back to legacy and
   const config = XConfigSchema.parse({ accountHandle: '@Legacy', mentionHandles: [
     { handle: ' @SUPERBoxAgent ', repository: ' org/box ', name: ' Box ' }, '@SuperBoxAgent', '@MagpieAI',
   ] })
-  expect(config.mentionHandles[2]).toEqual({ handle: 'magpieai' })
+  expect(config.mentionHandles).toEqual([
+    { handle: 'superboxagent', repository: 'org/box', name: 'Box' }, { handle: 'magpieai' },
+  ])
   expect(xMentionTargets(config, 'CookieBot')).toEqual([
     { handle: 'superboxagent', repository: 'org/box', name: 'Box' }, { handle: 'magpieai' },
   ])
@@ -814,6 +816,36 @@ it('normalizes mention targets, keeps the first row and falls back to legacy and
   expect(xMentionTargets(empty)).toEqual([])
   expect(XConfigSchema.safeParse({ mentionHandles: Array(17).fill('bot') }).success).toBe(false)
   expect(XConfigSchema.safeParse({ mentionHandles: [{ handle: 'invalid-handle' }] }).success).toBe(false)
+})
+
+it('defers cross-stream duplicate counting until evaluation and skips Cookie whoami for NewsLiquid-only queries', async () => {
+  const { ctx, config } = fixture({
+    mentionsProvider: 'newsliquid', searchProvider: 'newsliquid',
+    mentionHandles: ['@First', '@Second'], queries: [{ query: 'magpie' }],
+  })
+  ctx.resolveCredential = async ref => ref === config.newsliquidTokenRef ? newsToken : undefined
+  const controller = new AbortController()
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: [newsPost('2')] }))
+    .mockResolvedValueOnce(Response.json({ data: [newsPost('2'), newsPost('3')] }))
+    .mockImplementationOnce(async () => { controller.abort(); return Response.json({ data: [] }) })
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(pollX(ctx, config, runnerFor(ctx, config), controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  const logs = ctx.state.get(sourceRequestLogsKey('x')) ?? []
+  expect(logs.find(entry => entry.argSummary === '@first')?.outcome).toEqual({ fetched: 1 })
+  expect(logs.find(entry => entry.argSummary === '@second')?.outcome).toEqual({ fetched: 2 })
+
+  // mentions: false + searchProvider: 'newsliquid' with cookies configured should not invoke cookieIdentity
+  const { ctx: ctx2, config: config2 } = fixture({
+    readProvider: 'cookie', searchProvider: 'newsliquid', mentions: false,
+    queries: [{ query: 'magpie' }], cli: '/nonexistent/twitter',
+  })
+  ctx2.resolveCredential = async ref => ref === config2.newsliquidTokenRef ? newsToken : 'fixture-cookie'
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [] })))
+  const runner2 = runnerFor(ctx2, config2)
+  const cookieIdentity = vi.spyOn(runner2, 'cookieIdentity')
+  await pollX(ctx2, config2, runner2)
+  expect(cookieIdentity).not.toHaveBeenCalled()
 })
 
 it.each([false, true])('paces NewsLiquid mention targets and keyword searches without Cookie (first stream fails: %s)', async fail => {

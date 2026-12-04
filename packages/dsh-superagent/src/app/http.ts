@@ -39,7 +39,7 @@ import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
 import { XCliError, xRunner } from '../sources/x-cli.ts'
 import { xNewsLiquidClient } from '../sources/x-newsliquid.ts'
 import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices,
-  xNewsLiquidKey, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProfile, xProviders, xRequestLogger, type XAccountProfile, type XConfig } from '../sources/x.ts'
+  xMentionTargets, xNewsLiquidKey, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProfile, xProviders, xRequestLogger, type XAccountProfile, type XConfig } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
@@ -605,16 +605,18 @@ function xCredentialRoutes(runtime: HttpHost) {
         throw new RouteError(409, 'The NewsLiquid credential reference must be writable in DSH')
       }
     }
+    const verifyHandle = (cfg: XConfig) => xMentionTargets(cfg)[0]?.handle
+    const currentHandle = verifyHandle(current)
     const assertTarget = () => {
       const latest = config()
-      if (!xNewsLiquidStatus(target, latest) || (method !== 'delete' && current.accountHandle !== latest.accountHandle)
+      if (!xNewsLiquidStatus(target, latest) || (method !== 'delete' && currentHandle !== verifyHandle(latest))
         || (method !== 'verify' && (ref === latest.authTokenRef || ref === latest.ct0Ref))) {
         throw new RouteError(409, 'NewsLiquid credential settings changed. Try again.')
       }
     }
     if (method !== 'delete') {
       const resolve = method === 'verify' ? (key: string) => credentials.resolve(key) : async () => method.token
-      try { await xNewsLiquidClient(current, resolve, log).verify(current.accountHandle) }
+      try { await xNewsLiquidClient(current, resolve, log).verify(currentHandle) }
       catch (error) {
         if (error instanceof XCliError) throw new RouteError(error.missingCredentials ? 400 : 502, error.message)
         throw new RouteError(502, 'NewsLiquid token verification failed')

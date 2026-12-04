@@ -35,7 +35,10 @@ export const XConfigSchema = z.strictObject({
       repository: z.preprocess(blankToUndefined, z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/).optional()),
       name: z.preprocess(blankToUndefined, z.string().trim().max(100).optional()),
     }),
-  ])).max(16).default([]),
+  ])).max(16).transform(items => {
+    const seen = new Set<string>()
+    return items.filter(item => !seen.has(item.handle) && (seen.add(item.handle), true))
+  }).default([]),
   queries: z.array(z.strictObject({
     query: z.string().trim().min(1).max(512),
     repository: z.preprocess(blankToUndefined, z.string().trim().regex(/^[\w.-]+(?:\/[\w.-]+)?$/).optional()),
@@ -188,6 +191,7 @@ export function compileXSearchQuery(raw: string): string {
 
 async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<XIdentity | undefined> {
   const p = xProviders(config)
+  const newsIdentity = config.mentions ? p.mentions === 'newsliquid' : p.search === 'newsliquid' && config.queries.length > 0
   const refs = { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }
   const cachedCookie = ctx.state.get(xAccountKey)
   const previous = xAccount(cachedCookie, refs)
@@ -196,7 +200,6 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
   signal?.throwIfAborted()
   if (!cookies.every(Boolean)) {
     if (cachedCookie) ctx.state.set(xAccountKey, undefined)
-    const newsIdentity = config.mentions ? p.mentions === 'newsliquid' : p.search === 'newsliquid' && config.queries.length > 0
     if (!newsIdentity || config.mentionHandles.length || !config.accountHandle) return undefined
     const handle = normalizeHandle(config.accountHandle)
     const cached = xNewsLiquidStatus(ctx.state.get(xNewsLiquidAccountKey), config)
@@ -207,7 +210,7 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
     ctx.state.set(xNewsLiquidAccountKey, { ...xNewsLiquidTarget(config), handle, account })
     return account
   }
-  if (previous && p.mentions === 'newsliquid') return previous
+  if (newsIdentity && (!config.mentions || previous)) return previous
 
   const account = await (runner.cookieIdentity ?? runner.whoami)(signal)
   signal?.throwIfAborted()
@@ -272,7 +275,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
     const seen = new Set(ctx.state.get(seenKey) ?? [])
     const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
     type Query = XConfig['queries'][number]
-    const entries = new Map<string, { tweet: XTweet; mention?: XMentionTarget; query?: Query; outcome: Intake }>()
+    const entries = new Map<string, { tweet: XTweet; mention?: XMentionTarget; query?: Query; outcome: Intake; duplicates: Intake[] }>()
     let streamFailure: { error: unknown } | undefined
     const reads = [
       ...mentionTargets.map(mention => ({ stream: 'mentions' as const, label: mention.name || `@${mention.handle}`, mention, query: undefined })),
@@ -287,11 +290,10 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
         for (const tweet of read.tweets) {
           const previous = entries.get(tweet.id)
           if (previous) {
-            excluded.seen++
-            read.outcome.excluded.seen++
+            previous.duplicates.push(read.outcome)
             previous.query ??= query
           } else {
-            entries.set(tweet.id, { tweet, mention, query, outcome: read.outcome })
+            entries.set(tweet.id, { tweet, mention, query, outcome: read.outcome, duplicates: [] })
           }
         }
       } catch (error) {
@@ -304,22 +306,31 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       }
     }
     signal?.throwIfAborted()
-    for (const { tweet, mention, query, outcome } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
+    const countDuplicates = (duplicates: Intake[]) => {
+      for (const dup of duplicates) {
+        excluded.seen++
+        dup.excluded.seen++
+      }
+    }
+    for (const { tweet, mention, query, outcome, duplicates } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
       signal?.throwIfAborted()
       const authorHandle = normalizeHandle(tweet.author.username)
       if (selfAccount && (tweet.authorId === selfAccount.userId || authorHandle === normalizeHandle(selfAccount.handle))) {
         excluded.self++
         outcome.excluded.self++
+        countDuplicates(duplicates)
         continue
       }
       if (blocked.has(authorHandle)) {
         excluded.blocked++
         outcome.excluded.blocked++
+        countDuplicates(duplicates)
         continue
       }
       if (seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) {
         excluded.seen++
         outcome.excluded.seen++
+        countDuplicates(duplicates)
         continue
       }
       const conversationId = tweet.conversationId ?? tweet.id
@@ -345,6 +356,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
         accepted++
         outcome.accepted++
       }
+      countDuplicates(duplicates)
       seen.add(tweet.id)
       ctx.state.set(seenKey, [...seen].slice(-2048))
     }

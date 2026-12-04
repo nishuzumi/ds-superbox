@@ -47,12 +47,15 @@ const POLL_ERROR_KEYS: Record<string, DshSuperagentKey> = {
   'Set the NewsLiquid API token before enabling NewsLiquid reading': 'xError.newsliquidMissingToken',
   'X rate limit reached': 'xError.rateLimited',
 }
+export function isLocalizedPollError(message: string): boolean {
+  return message in POLL_ERROR_KEYS
+}
 export function pollErrorText(t: T, message: string): string {
   const key = POLL_ERROR_KEYS[message]
   return key ? t(key) : message
 }
 export const healthText = (t: T, health: Pick<Health, 'detail' | 'code' | 'values'>): string => {
-  if (!health.code) return health.detail
+  if (!health.code) return pollErrorText(t, health.detail)
   const values = health.code === 'pollFailures' && health.values?.error
     ? { ...health.values, error: pollErrorText(t, health.values.error) } : health.values
   return t(`healthCode.${health.code}` as const, values)

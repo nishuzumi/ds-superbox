@@ -1,8 +1,7 @@
 /** X Source credentials: a first-layer two-row status bar (Cookie account for replies, NewsLiquid for search & read) and their second-layer dialogs. */
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { XCredentialView } from '../app/api.ts'
 import { parseXCookies } from '../sources/x-cookies.ts'
-import { usePoll } from './api.ts'
 import { Button, Input, Modal, SegmentedControl, Tag, TextArea } from './controls.tsx'
 import { usePanel, usePanelData } from './provider.tsx'
 import { errorText } from './text.ts'
@@ -150,13 +149,12 @@ function XNewsLiquidDialog({ open, target, onClose, onDone }: {
   </Modal>
 }
 
-/** First-layer bar on the X Source page: the Cookie account (replies; also reads unless NewsLiquid does) and the NewsLiquid reader. Inputs live in dialogs.
- * `onView` shares each loaded credential view so siblings reuse this poll instead of starting their own. */
-export function XAccountBar({ revision, onView }: { revision?: number; onView?: (view: XCredentialView) => void } = {}) {
+/** First-layer bar on the X Source page: the Cookie account (replies; also reads unless NewsLiquid does) and the NewsLiquid reader. Inputs live in dialogs. */
+export function XAccountBar({ data, error, reload }: {
+  data: XCredentialView | undefined; error: unknown; reload: () => Promise<void>
+}) {
   const { t, call, notify } = usePanel()
   const { reload: reloadPanel } = usePanelData()
-  const { data, error, reload } = usePoll(() => call('GET credentials/x'), [call, revision], 15000, 'credentials:x')
-  useEffect(() => { if (data) onView?.(data) }, [data]) // eslint-disable-line react-hooks/exhaustive-deps
   const [open, setOpen] = useState<'cookie' | 'newsliquid'>()
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)

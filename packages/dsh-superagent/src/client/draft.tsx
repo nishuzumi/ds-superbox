@@ -9,11 +9,12 @@ import { Button } from './controls.tsx'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-const LIST_KEYS = ['id', 'chatId', 'query', 'repository']
+const LIST_KEYS = ['id', 'chatId', 'query', 'handle', 'repository']
 const keyOf = (item: Record<string, unknown>, field: string) =>
-  field === 'repository' ? String(item[field]).trim().toLowerCase() : String(item[field])
+  field === 'handle' ? String(item[field]).trim().replace(/^@/, '').toLowerCase()
+    : field === 'repository' ? String(item[field]).trim().toLowerCase() : String(item[field])
 const named = (list: unknown[], field: string) =>
-  !(field === 'repository' && list.some(item => isRecord(item) && ('chatId' in item || 'query' in item)))
+  !(field === 'repository' && list.some(item => isRecord(item) && ('chatId' in item || 'query' in item || 'handle' in item)))
   && list.every(item => isRecord(item) && typeof item[field] === 'string')
   && new Set(list.map(item => keyOf(item as Record<string, unknown>, field))).size === list.length
 /**

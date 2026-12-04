@@ -273,14 +273,11 @@ export class Settings {
     } else if (changed) {
       await this.host.setup.blockCommands(blocked)
     }
-    const xMentionsChanged = !restarting && block === 'source:x'
-      && JSON.stringify(old.sources.x?.config.mentionHandles ?? []) !== JSON.stringify(parsedSettings.sources.x?.config.mentionHandles ?? [])
-    if (xMentionsChanged) this.host.wakeSource?.(id)
     // When restarting, the notice stays pending until after the restart; `setup.restart()` defers until this call returns.
     const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)
     if (restarting) this.host.setup.restart()
     else {
-      if (kind === 'source' && !xMentionsChanged) this.host.wakeSource?.(id)
+      if (kind === 'source') this.host.wakeSource?.(id)
       this.host.onSettingsSaved?.(block, old, parsedSettings)
       this.host.requestPass()
     }

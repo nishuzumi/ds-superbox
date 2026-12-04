@@ -534,7 +534,7 @@ it('verifies and stores NewsLiquid tokens write-only, restores failed changes, a
       newsliquid: { ref, baseUrl: 'https://news.example', configured: true, writable: true, source: 'file', verifiedAt: expect.any(String) } } })
     expect(configured.body).not.toHaveProperty('account')
     expect(fetchMock).toHaveBeenLastCalledWith('https://news.example/open/twitter_user_info', expect.objectContaining({
-      body: JSON.stringify({ username: 'NewsBot' }), headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+      body: JSON.stringify({ username: 'newsbot' }), headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
     }))
     expect(saved.get(ref)).toBe(token)
     expect(wakes).toHaveBeenCalledWith(ref)
