@@ -84,7 +84,8 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
           && (newsliquid ? xNewsLiquidStatus(item.newsliquid, config) : !item.newsliquid))?.messages
         if (!messages) {
           messages = (await runnerFor(ctx, config).thread(id, _commands?.signal)).slice(0, 40).map(tweet => ({
-            id: tweet.id, from: tweet.author.username, at: new Date(tweet.createdAt).toISOString(), text: tweet.text.slice(0, 4000),
+            id: tweet.id, from: tweet.author.username ?? (tweet.authorId ? `id:${tweet.authorId}` : 'unknown'),
+            at: new Date(tweet.createdAt).toISOString(), text: tweet.text.slice(0, 4000),
             url: tweetUrl(tweet.author.username, tweet.id), ...tweet.inReplyToStatusId ? { reply_to: tweet.inReplyToStatusId } : {},
           }))
           const current = ctx.state.get(CONTEXT) ?? []

@@ -60,11 +60,12 @@ export interface XTweet {
   authorId?: string
   author: { username: string }
 }
+export type XThreadTweet = Omit<XTweet, 'author'> & { author: { username?: string } }
 export interface XRunner {
   whoami(signal?: AbortSignal): Promise<XIdentity>
   mentions(handle: string, signal?: AbortSignal): Promise<XTweet[]>
   search(query: string, signal?: AbortSignal): Promise<XTweet[]>
-  thread(id: string, signal?: AbortSignal): Promise<XTweet[]>
+  thread(id: string, signal?: AbortSignal): Promise<XThreadTweet[]>
   reply(id: string, text: string): Promise<string | undefined>
 }
 

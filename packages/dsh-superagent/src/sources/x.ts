@@ -86,7 +86,8 @@ const sentKey = record<string[]>('x-sent')
 const attemptsKey = record<number[]>('x-send-attempts')
 const seenKey = record<string[]>('x-seen-tweets')
 const triggerId = (id: string) => `x:${id}`
-export const tweetUrl = (author: string, id: string) => `https://x.com/${normalizeHandle(author)}/status/${id}`
+export const tweetUrl = (author: string | undefined, id: string) =>
+  author ? `https://x.com/${normalizeHandle(author)}/status/${id}` : `https://x.com/i/status/${id}`
 export function runnerFor(ctx: SourceContext, config: XConfig): XRunner {
   const resolve = (ref: string) => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined)
   const cookieRunner = xRunner(config, resolve)
@@ -171,9 +172,19 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
   const mentions = config.mentions && account ? await runner.mentions(account.handle, signal) : []
   const addressed = new Set(mentions.map(tweet => tweet.id))
   const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
+  let queryError: unknown
   for (const query of config.queries) {
-    for (const tweet of await runner.search(compileXSearchQuery(query.query), signal)) {
-      if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
+    try {
+      for (const tweet of await runner.search(compileXSearchQuery(query.query), signal)) {
+        if (!entries.get(tweet.id)?.query) entries.set(tweet.id, { tweet, query })
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (error instanceof XCliError && (error.rateLimited || error.missingCredentials)) {
+        queryError = error
+        break
+      }
+      queryError ??= error
     }
   }
   for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
@@ -195,6 +206,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
     seen.add(tweet.id)
     ctx.state.set(seenKey, [...seen].slice(-2048))
   }
+  if (queryError) throw queryError
 }
 
 /** An actionable HTTP error from draft operations. */

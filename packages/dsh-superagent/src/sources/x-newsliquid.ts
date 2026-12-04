@@ -1,9 +1,13 @@
 /** Read-only X adapter for the NewsLiquid REST API. */
-import { XCliError, type XIdentity, type XTweet } from './x-cli.ts'
+import { pause } from './poll.ts'
+import { XCliError, type XIdentity, type XThreadTweet, type XTweet } from './x-cli.ts'
 
 export const DEFAULT_NEWSLIQUID_BASE_URL = 'https://ai.6551.io'
 export const NEWSLIQUID_TOKEN_VALUE = /^[\x21-\x7e]{8,512}$/
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+const RETRY_DELAYS_MS = [500, 1000, 2000, 2000] as const
+const RETRYABLE_HTTP_STATUS = new Set([500, 502, 503, 504])
+const TRANSIENT_QUERY_ERROR = /query failed|try again later/i
 export function isAllowedNewsLiquidBaseUrl(raw: string): boolean {
   const url = URL.parse(raw.trim())
   if (!url || url.username || url.password || url.search || url.hash) return false
@@ -17,6 +21,8 @@ type Resolve = (ref: string) => Promise<string | undefined>
 const HANDLE = /^@?[A-Za-z0-9_]{1,15}$/
 const ID = /^[1-9]\d*$/
 const invalidData = () => new XCliError(false, false, 'NewsLiquid returned invalid X data')
+const abortError = () => new DOMException('The operation was aborted', 'AbortError')
+const transientError = () => new XCliError(false, false, 'NewsLiquid is temporarily unavailable (upstream query failed)')
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 
@@ -41,6 +47,13 @@ function rateLimitMarker(value: unknown): boolean {
   return value === 429 || typeof value === 'string' && /(?:\b429\b|rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests)/i.test(value)
 }
 
+function isTransientHttp(status: number, packet?: Record<string, unknown>): boolean {
+  if (RETRYABLE_HTTP_STATUS.has(status)) return true
+  if (status !== 400) return false
+  return [packet?.error, recordOf(packet?.error)?.message, packet?.message, packet?.msg]
+    .some(value => typeof value === 'string' && TRANSIENT_QUERY_ERROR.test(value))
+}
+
 function idOf(...values: unknown[]): string | undefined {
   for (const value of values) {
     if (typeof value === 'string' && ID.test(value)) return value
@@ -59,23 +72,35 @@ function safeHandle(token: string, ...values: unknown[]): string | undefined {
   return handle?.replace(/^@/, '')
 }
 
-function tweetOf(data: unknown, token: string): XTweet {
-  const tweet = recordOf(data)
-  if (!tweet) throw invalidData()
+function tweetAuthorHandle(tweet: Record<string, unknown>, token: string): string | undefined {
   const author = recordOf(tweet.author)
   const user = recordOf(tweet.user)
+  return safeHandle(token, tweet.userScreenName, tweet.screenName, author?.screenName, author?.username, user?.screenName, user?.username)
+}
+
+function tweetAuthorId(tweet: Record<string, unknown>): string | undefined {
+  const author = recordOf(tweet.author)
+  const user = recordOf(tweet.user)
+  return idOf(tweet.userIdStr, tweet.userId, author?.id, user?.idStr, user?.id)
+}
+
+function parseTweet(data: unknown, token: string): XTweet
+function parseTweet(data: unknown, token: string, allowMissingHandle: true): XThreadTweet
+function parseTweet(data: unknown, token: string, allowMissingHandle = false): XThreadTweet {
+  const tweet = recordOf(data)
+  if (!tweet) throw invalidData()
   const parent = recordOf(tweet.replyStatus)
   const id = idOf(tweet.idStr, tweet.id, tweet.twId)
   const text = typeof tweet.text === 'string' ? tweet.text : tweet.fullText
   const createdAt = [tweet.createdAtISO, tweet.createdAt].find((value): value is string =>
     typeof value === 'string' && Number.isFinite(Date.parse(value)))
-  const username = safeHandle(token, tweet.userScreenName, tweet.screenName, author?.screenName, author?.username, user?.screenName, user?.username)
-  if (!id || !username || !createdAt || typeof text !== 'string' || id.includes(token) || createdAt.includes(token)) throw invalidData()
+  const authorId = tweetAuthorId(tweet)
+  const username = tweetAuthorHandle(tweet, token)
+  if (!id || (!allowMissingHandle && !username) || !createdAt || typeof text !== 'string' || id.includes(token) || createdAt.includes(token)) throw invalidData()
   const conversationId = idOf(tweet.conversationIdStr, tweet.conversationId)
-  const inReplyToStatusId = idOf(tweet.inReplyToStatusIdStr, tweet.inReplyToStatusId, tweet.replyToStatusId, parent?.idStr, parent?.id, parent?.twId)
-  const authorId = idOf(tweet.userIdStr, tweet.userId, author?.id, user?.idStr, user?.id)
+  const inReplyToStatusId = idOf(tweet.inReplyToStatusIdStr, tweet.inReplyToStatusId, tweet.replyToStatusId, tweet.replyId, parent?.idStr, parent?.id, parent?.twId)
   return {
-    id, createdAt, author: { username }, text: text.replaceAll(token, '[redacted]'.includes(token) ? '█' : '[redacted]'),
+    id, createdAt, author: username ? { username } : {}, text: text.replaceAll(token, '[redacted]'.includes(token) ? '█' : '[redacted]'),
     ...conversationId && !conversationId.includes(token) ? { conversationId } : {},
     ...inReplyToStatusId && !inReplyToStatusId.includes(token) ? { inReplyToStatusId } : {},
     ...authorId && !authorId.includes(token) ? { authorId } : {},
@@ -84,39 +109,56 @@ function tweetOf(data: unknown, token: string): XTweet {
 
 export function xNewsLiquidClient(config: Config, resolve: Resolve) {
   const baseUrl = normalizeNewsLiquidBaseUrl(config.newsliquidBaseUrl)
-  async function request(endpoint: string, body: Record<string, unknown>, signal?: AbortSignal, allowEmptyNullData = false) {
+  async function waitRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+    await pause(delayMs, signal ?? new AbortController().signal)
+    if (signal?.aborted) throw abortError()
+  }
+
+  async function request(endpoint: string, body: Record<string, unknown>, signal?: AbortSignal,
+    options: { allowEmptyNullData?: boolean; retries?: readonly number[] } = {}) {
     if (!isAllowedNewsLiquidBaseUrl(baseUrl)) throw new XCliError(false, false, 'Invalid NewsLiquid API URL')
     const token = await resolveNewsLiquidToken(config.newsliquidTokenRef, resolve)
-    const timeout = AbortSignal.timeout(30_000)
-    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
-    let response: Response
-    let packet: Record<string, unknown> | undefined
-    try {
-      requestSignal.throwIfAborted()
-      response = await fetch(`${baseUrl}/open/${endpoint}`, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: requestSignal, redirect: 'error',
-      })
-      packet = recordOf(await response.json().catch(() => undefined))
-      requestSignal.throwIfAborted()
-    } catch {
-      if (signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError')
-      if (timeout.aborted) throw new XCliError(false, false, 'NewsLiquid request timed out')
-      throw new XCliError(false, false, 'NewsLiquid request failed')
+    const retries = options.retries ?? RETRY_DELAYS_MS
+    for (let attempt = 0; ; attempt++) {
+      const waitMs = retries[attempt]
+      const timeout = AbortSignal.timeout(30_000)
+      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      let response: Response
+      let packet: Record<string, unknown> | undefined
+      try {
+        requestSignal.throwIfAborted()
+        response = await fetch(`${baseUrl}/open/${endpoint}`, {
+          method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), signal: requestSignal, redirect: 'error',
+        })
+        packet = recordOf(await response.json().catch(() => undefined))
+        requestSignal.throwIfAborted()
+      } catch {
+        if (signal?.aborted) throw abortError()
+        if (timeout.aborted) throw new XCliError(false, false, 'NewsLiquid request timed out')
+        if (waitMs !== undefined) { await waitRetry(waitMs, signal); continue }
+        throw transientError()
+      }
+      if (response.status === 429 || isRateLimited(packet)) throw new XCliError(true, false, 'NewsLiquid rate limit reached')
+      const status = packet?.code ?? packet?.status
+      const statusText = typeof status === 'number' || typeof status === 'string' ? String(status) : ''
+      if (response.status === 401 || response.status === 403 || /^(?:401|403)$/.test(statusText)) {
+        throw new XCliError(false, false, 'NewsLiquid rejected the API token')
+      }
+      if (!response.ok) {
+        if (isTransientHttp(response.status, packet)) {
+          if (waitMs !== undefined) { await waitRetry(waitMs, signal); continue }
+          throw transientError()
+        }
+        throw new XCliError(false, false, `NewsLiquid request failed (HTTP ${response.status})`)
+      }
+      const explicitSuccess = packet?.code === 0 || packet?.code === 200 || packet?.success === true || packet?.ok === true
+      const missingData = packet?.data === undefined || (packet.data === null && !(options.allowEmptyNullData && explicitSuccess))
+      if (!packet || packet.success === false || packet.ok === false || packet.error || missingData || /^[45]\d\d$/.test(statusText)) {
+        throw new XCliError(false, false, 'NewsLiquid returned an API error or invalid response')
+      }
+      return { data: packet.data, token }
     }
-    if (response.status === 429 || isRateLimited(packet)) throw new XCliError(true, false, 'NewsLiquid rate limit reached')
-    const status = packet?.code ?? packet?.status
-    const statusText = typeof status === 'number' || typeof status === 'string' ? String(status) : ''
-    if (response.status === 401 || response.status === 403 || /^(?:401|403)$/.test(statusText)) {
-      throw new XCliError(false, false, 'NewsLiquid rejected the API token')
-    }
-    if (!response.ok) throw new XCliError(false, false, 'NewsLiquid request failed')
-    const explicitSuccess = packet?.code === 0 || packet?.code === 200 || packet?.success === true || packet?.ok === true
-    const missingData = packet?.data === undefined || (packet.data === null && !(allowEmptyNullData && explicitSuccess))
-    if (!packet || packet.success === false || packet.ok === false || packet.error || missingData || /^[45]\d\d$/.test(statusText)) {
-      throw new XCliError(false, false, 'NewsLiquid returned an API error or invalid response')
-    }
-    return { data: packet.data, token }
   }
 
   async function userInfo(username: string, signal?: AbortSignal): Promise<XIdentity> {
@@ -130,10 +172,36 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
   }
 
   async function search(filters: Record<string, unknown>, signal?: AbortSignal): Promise<XTweet[]> {
-    const { data, token } = await request('twitter_search', { ...filters, product: 'Latest', maxResults: 20 }, signal, true)
+    const { data, token } = await request('twitter_search', { ...filters, product: 'Latest', maxResults: 20 }, signal, { allowEmptyNullData: true })
     if (data === null) return []
     if (!Array.isArray(data)) throw invalidData()
-    return data.map(item => tweetOf(item, token))
+    return data.map(item => parseTweet(item, token))
+  }
+
+  async function hydrateThreadHandles(tweets: XThreadTweet[], signal?: AbortSignal): Promise<void> {
+    const handles = new Map<string, string>()
+    for (const tweet of tweets) {
+      if (tweet.authorId && tweet.author.username) handles.set(tweet.authorId, tweet.author.username)
+    }
+    const missing = [...new Set(tweets.flatMap(tweet =>
+      !tweet.author.username && tweet.authorId && !handles.has(tweet.authorId) ? [tweet.authorId] : []))].slice(0, 8)
+    for (const userId of missing) {
+      try {
+        const { data, token } = await request('twitter_user_by_id', { userId }, signal, { retries: [500] })
+        const user = recordOf(data)
+        const handle = safeHandle(token, user?.screenName, user?.username)
+        if (handle) handles.set(userId, handle)
+      } catch (error) {
+        if (signal?.aborted) throw error
+        if (error instanceof XCliError && !error.message.includes('(HTTP 404)')) break
+      }
+    }
+    for (const tweet of tweets) {
+      if (!tweet.author.username && tweet.authorId) {
+        const handle = handles.get(tweet.authorId)
+        if (handle) tweet.author = { username: handle }
+      }
+    }
   }
 
   return {
@@ -141,14 +209,14 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
     async verify(username = 'X', signal?: AbortSignal): Promise<void> { await userInfo(username, signal) },
     mentions: (handle: string, signal?: AbortSignal) => search({ mentionUser: inputHandle(handle), excludeRetweets: true }, signal),
     search: (query: string, signal?: AbortSignal) => search({ query }, signal),
-    async thread(id: string, signal?: AbortSignal): Promise<XTweet[]> {
+    async thread(id: string, signal?: AbortSignal): Promise<XThreadTweet[]> {
       if (!ID.test(id)) throw new XCliError(false, false, 'Invalid X post ID for NewsLiquid')
-      const visited = new Map<string, XTweet>()
+      const visited = new Map<string, XThreadTweet>()
       let next: string | undefined = id
       for (let hop = 0; hop <= 3 && next && !visited.has(next); hop++) {
         try {
           const { data, token } = await request('twitter_tweet_by_id', { twId: next }, signal)
-          let tweet = tweetOf(data, token)
+          let tweet = parseTweet(data, token, true)
           if (tweet.id !== next) throw invalidData()
           let raw = recordOf(data)
           while (!visited.has(tweet.id)) {
@@ -156,7 +224,7 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
             next = tweet.inReplyToStatusId
             raw = recordOf(raw?.replyStatus)
             if (!raw || !next || visited.has(next)) break
-            try { tweet = tweetOf(raw, token) } catch { break }
+            try { tweet = parseTweet(raw, token, true) } catch { break }
             if (tweet.id !== next) break
           }
         } catch (error) {
@@ -164,7 +232,9 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve) {
           break
         }
       }
-      return [...visited.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+      const ordered = [...visited.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+      await hydrateThreadHandles(ordered, signal)
+      return ordered
     },
   }
 }

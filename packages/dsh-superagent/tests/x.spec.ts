@@ -13,7 +13,10 @@ import { isAllowedNewsLiquidBaseUrl, xNewsLiquidClient } from '../src/sources/x-
 import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
 import { xKind } from '../src/x-watch.ts'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 function fixture(raw: unknown = {}) {
   const values = new Map<string, unknown>()
@@ -291,41 +294,56 @@ it('uses the NewsLiquid REST contract and normalizes aliases after decoding JSON
 })
 
 it('classifies NewsLiquid limits and authentication failures without exposing request or response secrets', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => newsToken)
   const fetchMock = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(new Response(newsToken, { status: 429 }))
     .mockResolvedValueOnce(Response.json({ success: false, error: { code: 'rate_limited', message: newsToken } }))
     .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 400 }))
     .mockResolvedValueOnce(Response.json({ success: false, message: newsToken, data: newsUser }))
     .mockResolvedValueOnce(new Response(newsToken, { status: 503 }))
+    .mockResolvedValueOnce(new Response(newsToken, { status: 503 }))
+    .mockResolvedValueOnce(new Response(newsToken, { status: 503 }))
+    .mockResolvedValueOnce(new Response(newsToken, { status: 503 }))
+    .mockResolvedValueOnce(new Response(newsToken, { status: 503 }))
+    .mockRejectedValueOnce(new Error(`network failure: ${newsToken}`))
+    .mockRejectedValueOnce(new Error(`network failure: ${newsToken}`))
+    .mockRejectedValueOnce(new Error(`network failure: ${newsToken}`))
+    .mockRejectedValueOnce(new Error(`network failure: ${newsToken}`))
     .mockRejectedValueOnce(new Error(`network failure: ${newsToken}`))
     .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('1'), id: 'bad id' }] }))
     .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('1'), createdAt: 'yesterday' }] }))
     .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('1'), userScreenName: 'bad handle' }] }))
   vi.stubGlobal('fetch', fetchMock)
   const failures = [
-    [() => client.search('test'), { rateLimited: true, message: 'NewsLiquid rate limit reached' }],
-    [() => client.mentions('NewsBot'), { rateLimited: true, message: 'NewsLiquid rate limit reached' }],
-    [() => client.verify(), { message: 'NewsLiquid rejected the API token' }],
-    [() => client.verify(), { message: 'NewsLiquid rejected the API token' }],
-    [() => client.verify(), { message: 'NewsLiquid returned an API error or invalid response' }],
-    [() => client.verify(), { message: 'NewsLiquid request failed' }],
-    [() => client.verify(), { message: 'NewsLiquid request failed' }],
-    ...Array.from({ length: 3 }, () => [() => client.search('test'), { message: 'NewsLiquid returned invalid X data' }] as const),
+    [() => client.search('test'), { rateLimited: true, message: 'NewsLiquid rate limit reached' }, 1],
+    [() => client.mentions('NewsBot'), { rateLimited: true, message: 'NewsLiquid rate limit reached' }, 1],
+    [() => client.verify(), { message: 'NewsLiquid rejected the API token' }, 1],
+    [() => client.verify(), { message: 'NewsLiquid rejected the API token' }, 1],
+    [() => client.verify(), { message: 'NewsLiquid request failed (HTTP 400)' }, 1],
+    [() => client.verify(), { message: 'NewsLiquid returned an API error or invalid response' }, 1],
+    [() => client.verify(), { message: 'NewsLiquid is temporarily unavailable (upstream query failed)' }, 5],
+    [() => client.verify(), { message: 'NewsLiquid is temporarily unavailable (upstream query failed)' }, 5],
+    ...Array.from({ length: 3 }, () => [() => client.search('test'), { message: 'NewsLiquid returned invalid X data' }, 1] as const),
   ] as const
-  for (const [run, expected] of failures) {
-    const error = await run().catch((error: unknown) => error)
+  let expectedCalls = 0
+  for (const [run, expected, calls] of failures) {
+    const pending = run().catch((error: unknown) => error)
+    await vi.runAllTimersAsync()
+    const error = await pending
+    expectedCalls += calls
     expect(error).toBeInstanceOf(XCliError)
     expect(error).toMatchObject(expected)
     expect(String(error)).not.toContain(newsToken)
+    expect(fetchMock).toHaveBeenCalledTimes(expectedCalls)
   }
-  expect(fetchMock).toHaveBeenCalledTimes(failures.length)
   const missing = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => undefined)
   await expect(missing.verify()).rejects.toMatchObject({ missingCredentials: true, message: expect.stringContaining('Set the NewsLiquid API token') })
   const invalid = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => `${newsToken}\r\nInvalid: header`)
   await expect(invalid.verify()).rejects.toThrow('Invalid NewsLiquid API token format')
-  expect(fetchMock).toHaveBeenCalledTimes(failures.length)
+  expect(fetchMock).toHaveBeenCalledTimes(expectedCalls)
 })
 
 it('reads nested NewsLiquid parents, follows missing parents, and stops cycles before requesting a duplicate', async () => {
@@ -344,6 +362,7 @@ it('reads nested NewsLiquid parents, follows missing parents, and stops cycles b
 })
 
 it('caps NewsLiquid parent lookups at three and returns partial context on an upstream failure', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
     const id = JSON.parse(String(init!.body)).twId as string
     return Response.json({ data: { ...newsPost(id), inReplyToStatusId: String(Number(id) - 1) } })
@@ -355,16 +374,22 @@ it('caps NewsLiquid parent lookups at three and returns partial context on an up
   fetchMock.mockClear()
     .mockResolvedValueOnce(Response.json({ data: { ...newsPost('2'), inReplyToStatusId: '1' } }))
     .mockRejectedValueOnce(new Error(newsToken))
-    .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 503 }))
-  expect((await client.thread('2')).map(post => post.id)).toEqual(['2'])
-  await expect(client.thread('2')).rejects.toThrow('NewsLiquid request failed')
+    .mockRejectedValueOnce(new Error(newsToken))
+    .mockRejectedValueOnce(new Error(newsToken))
+    .mockRejectedValueOnce(new Error(newsToken))
+    .mockRejectedValueOnce(new Error(newsToken))
+    .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 400 }))
+  const partialPending = client.thread('2')
+  await vi.runAllTimersAsync()
+  expect((await partialPending).map(post => post.id)).toEqual(['2'])
+  await expect(client.thread('2')).rejects.toThrow('NewsLiquid request failed (HTTP 400)')
   const controller = new AbortController()
   fetchMock.mockImplementationOnce(async () => {
     controller.abort(new Error(newsToken))
     return Response.json({ data: newsPost('2') })
   })
   await expect(client.thread('2', controller.signal)).rejects.toMatchObject({ name: 'AbortError', message: 'The operation was aborted' })
-  expect(fetchMock).toHaveBeenCalledTimes(4)
+  expect(fetchMock).toHaveBeenCalledTimes(8)
 })
 
 it('polls NewsLiquid mentions and queries and reads thread context with an explicit handle and no Cookie CLI', async () => {
@@ -516,4 +541,70 @@ it('filters dual-account cookie replies, ignores stale cached identity after coo
   const kind = xKind(() => ctx, () => xReplies(ctx, () => true))
   await expect(kind.threadContext!.read({ signal: controller.signal } as never, triggers.get('x:2')!, 'thread', undefined, config))
     .rejects.toMatchObject({ name: 'AbortError' })
+})
+
+it('retries transient NewsLiquid 400 query failures with abortable backoff and resolves missing tweet_by_id handles', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const transient = () => Response.json({ error: 'query failed, please try again later', success: false }, { status: 400 })
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(transient())
+    .mockResolvedValueOnce(transient())
+    .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('5'), replyId: '4' }], success: true }))
+  vi.stubGlobal('fetch', fetchMock)
+  const resolve = vi.fn(async () => newsToken)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, resolve)
+  const pending = client.search('magpie')
+  await vi.runAllTimersAsync()
+  expect(await pending).toMatchObject([{ id: '5', inReplyToStatusId: '4' }])
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+  expect(resolve).toHaveBeenCalledTimes(1)
+
+  const controller = new AbortController()
+  fetchMock.mockReset().mockResolvedValueOnce(transient())
+  const aborted = client.search('magpie', controller.signal).catch((error: unknown) => error)
+  await Promise.resolve()
+  await Promise.resolve()
+  controller.abort()
+  await vi.runAllTimersAsync()
+  expect(await aborted).toMatchObject({ name: 'AbortError', message: 'The operation was aborted' })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+
+  fetchMock.mockReset().mockImplementation(async (url, init) => {
+    const body = JSON.parse(String(init!.body))
+    if (String(url).endsWith('twitter_tweet_by_id') && body.twId === '20') {
+      return Response.json({ data: { id: '20', text: 'child', createdAt: 'Fri Dec 04 07:31:00 +0000 2026', userIdStr: '3579621921', replyId: '19',
+        replyStatus: { id: '19', text: 'parent', createdAt: 'Fri Dec 04 07:30:00 +0000 2026', userIdStr: '3579621921', replyId: '18' } } })
+    }
+    if (String(url).endsWith('twitter_tweet_by_id') && body.twId === '18') {
+      return Response.json({ data: { id: '18', text: 'root', createdAt: 'Fri Dec 04 07:29:00 +0000 2026', userIdStr: '999999' } })
+    }
+    if (String(url).endsWith('twitter_user_by_id') && body.userId === '3579621921') {
+      return Response.json({ data: { userId: '3579621921', screenName: 'CarlBovisNature' } })
+    }
+    return Response.json({ error: 'not found' }, { status: 404 })
+  })
+  const { ctx, config } = fixture({ readProvider: 'newsliquid', accountHandle: '@NewsBot' })
+  ctx.resolveCredential = async () => newsToken
+  const kind = xKind(() => ctx, () => xReplies(ctx, () => true))
+  const trigger = { id: 'x:20', channel: { source: 'x', thread: 'x:18', address: { conversationId: '18', replyToTweetId: '20', authorHandle: 'carlbovisnature' } }, meta: {} } as unknown as Trigger
+  const context = await kind.threadContext!.read({} as never, trigger, 'thread', undefined, config)
+  expect(context.messages).toEqual([
+    { id: '18', from: 'id:999999', at: '2026-12-04T07:29:00.000Z', text: 'root', url: 'https://x.com/i/status/18' },
+    { id: '19', from: 'CarlBovisNature', at: '2026-12-04T07:30:00.000Z', text: 'parent', url: 'https://x.com/carlbovisnature/status/19', reply_to: '18' },
+    { id: '20', from: 'CarlBovisNature', at: '2026-12-04T07:31:00.000Z', text: 'child', url: 'https://x.com/carlbovisnature/status/20', reply_to: '19' },
+  ])
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('twitter_user_by_id'))).toHaveLength(2)
+})
+
+it('delivers fetched mentions and earlier queries even when a later keyword search fails, and short-circuits on rate limits', async () => {
+  const { ctx, config, runner, receive } = fixture({ queries: [{ query: '#ok' }, { query: '#fail' }, { query: '#limit' }, { query: '#skipped' }] })
+  runner.mentions.mockResolvedValue([tweet('10', 'Alice')])
+  runner.search
+    .mockResolvedValueOnce([tweet('11', 'Bob')])
+    .mockRejectedValueOnce(new XCliError(false, false, 'NewsLiquid is temporarily unavailable (upstream query failed)'))
+    .mockRejectedValueOnce(new XCliError(true, false, 'NewsLiquid rate limit reached'))
+    .mockResolvedValueOnce([tweet('12', 'Carol')])
+  await expect(pollX(ctx, config, runner)).rejects.toMatchObject({ rateLimited: true, message: 'NewsLiquid rate limit reached' })
+  expect(runner.search).toHaveBeenCalledTimes(3)
+  expect(receive.mock.calls.map(([item]) => item.id)).toEqual(['x:10', 'x:11'])
 })
