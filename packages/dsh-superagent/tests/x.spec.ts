@@ -10,7 +10,7 @@ import type { Family, Key } from '../src/kv.ts'
 import { sourcePollRunsKey, sourceRequestLogsKey, type Health, type SourceContext, type SourcePollStream } from '../src/sources/host.ts'
 import { XCliError, xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
 import { isAllowedNewsLiquidBaseUrl, xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
-import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, X_SEARCH_INTERVAL_MS, XConfigSchema, xAccountKey, xDraftServices, xMentionTargets, xProviders, xReplies, xTextLength } from '../src/sources/x.ts'
+import { compileXSearchQuery, extractXCookies, matchMentionInText, pollX, runnerFor, truncateXReply, X_SEARCH_INTERVAL_MS, XConfigSchema, xAccountKey, xDraftServices, xMentionTargets, xProviders, xReplies, xTextLength } from '../src/sources/x.ts'
 import { apply as applyX, xKind } from '../src/x-watch.ts'
 
 afterEach(() => {
@@ -816,6 +816,27 @@ it('normalizes mention targets, keeps the first row and falls back to legacy and
   expect(xMentionTargets(empty)).toEqual([])
   expect(XConfigSchema.safeParse({ mentionHandles: Array(17).fill('bot') }).success).toBe(false)
   expect(XConfigSchema.safeParse({ mentionHandles: [{ handle: 'invalid-handle' }] }).success).toBe(false)
+})
+
+it.each(['@magpie_router fix this', '请 @magpie_router 实施此', '@MAGPIE_ROUTER.'])('recognizes a monitored X mention in %s', text => {
+  const target = { handle: 'magpie_router', repository: 'org/router' }
+  expect(matchMentionInText(text, [target])).toEqual(target)
+})
+
+it.each(['foo@magpie_router', 'foo@magpie_router.com', '@magpie_router_2'])('does not confuse %s with a monitored handle', text => {
+  expect(matchMentionInText(text, [{ handle: 'magpie_router' }])).toBeUndefined()
+})
+
+it.each([true, false])('classifies mentions from keyword search with mentions=%s', async mentions => {
+  const { ctx, config, runner, receive } = fixture({ mentions,
+    mentionHandles: [{ handle: 'magpie_router', repository: 'org/router' }], queries: [{ query: 'magpie', repository: 'org/search' }] })
+  runner.search.mockResolvedValue([{ ...tweet('42'), text: 'Please help @magpie_router.' }])
+  await pollX(ctx, config, runner)
+  const trigger = receive.mock.calls[0]?.[0]
+  expect(trigger?.addressed).toBe(mentions ? 'mention' : undefined)
+  expect(trigger?.meta).toEqual(mentions
+    ? { stream: 'mentions', mentionHandle: 'magpie_router', query: 'magpie', defaultRepository: 'org/router' }
+    : { stream: 'queries', query: 'magpie', defaultRepository: 'org/search' })
 })
 
 it('defers cross-stream duplicate counting until evaluation and skips Cookie whoami for NewsLiquid-only queries', async () => {

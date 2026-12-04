@@ -127,6 +127,19 @@ it('returns request logs only on the source that owns them', () => {
     .toEqual({ feishu: [], github: [request] })
 })
 
+it('shows the decision referenced by the latest disposition of a recent arrival', () => {
+  const host = views()
+  const trigger = message('f1', { source: 'feishu', id: 'ou_alice' })
+  store.triggers.save(trigger)
+  const decision = { id: 'old', evalId: 'e', threadKey: 'feishu:oc_1:om_root', triggerIds: [trigger.id],
+    policyVersion: 'v', at, strength: 'inferred' as const }
+  store.decisions.save({ ...decision, kind: 'unavailable', reason: [] })
+  store.decisions.save({ ...decision, id: 'new', kind: 'ignore', reason: [{ code: 'not_a_member' }] })
+  store.triggers.saveDisposition(trigger.id, { fanout: [], decisionId: 'new', at })
+  const recent = sourcesStatus(host, {}, {}).find(source => source.id === 'feishu')?.recent
+  expect(recent).toMatchObject([{ id: trigger.id, decision: { kind: 'ignore', reason: 'not_a_member' } }])
+})
+
 it('follows the Ticket\'s stage: a blocked Ticket a person answered since is working, with no retry, note or turn end', () => {
   const host = views()
   const blocked = { state: 'blocked' as const, summary: 'Needs the design file', at: '2026-09-22T00:01:00Z' }

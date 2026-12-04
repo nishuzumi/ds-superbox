@@ -193,6 +193,36 @@ it('serves source poll activity and the latest accepted and filtered arrivals se
   }
 })
 
+it('refreshes an old X keyword trigger against current mention settings before requeueing it', async () => {
+  const h = await startRuntime()
+  try {
+    const { runtime } = h
+    const { store } = runtime
+    const settings = store.settings()
+    store.saveSettings({ ...settings, sources: { ...settings.sources, x: { enabled: true, config: {
+      mentions: true, mentionHandles: [{ handle: 'magpie_router', repository: 'org/router' }],
+    } } } })
+    const trigger: Trigger = {
+      id: 'x:42', source: 'x', at: new Date().toISOString(), threads: [{ source: 'x', id: '42' }],
+      text: 'Please help @MAGPIE_ROUTER.', human: true, actor: { source: 'x', id: 'alice' },
+      meta: { stream: 'queries', query: 'magpie', defaultRepository: 'org/search' },
+    }
+    store.triggers.save(trigger)
+    store.triggers.saveDisposition(trigger.id, { fanout: [], at: trigger.at, filtered: { code: 'not_a_member' } })
+    const reevaluate = runtime.engine.reevaluate.bind(runtime.engine)
+    const atRequeue = vi.spyOn(runtime.engine, 'reevaluate').mockImplementation(id => {
+      expect(store.triggers.get(id)).toMatchObject({ addressed: 'mention', meta: {
+        stream: 'mentions', mentionHandle: 'magpie_router', query: 'magpie', defaultRepository: 'org/router',
+      } })
+      return reevaluate(id)
+    })
+    expect(await h.api('POST', 'triggers/x%3A42/requeue'))
+      .toEqual({ status: 200, body: { queued: true } })
+    expect(atRequeue).toHaveBeenCalledWith(trigger.id)
+    expect(store.triggers.disposition(trigger.id)?.requeued).toBe(true)
+  } finally { await h.stop() }
+})
+
 it('requires an owner and the panel origin for speculative promotion and discard', async () => {
   const promote = vi.fn(() => ({ speculative: { state: 'promoted' } }))
   const discard = vi.fn(() => ({ speculative: { state: 'discarded' } }))

@@ -66,6 +66,17 @@ export function xMentionTargets(config: Pick<XConfig, 'mentionHandles' | 'accoun
   const handle = (config.accountHandle || fallbackHandle)?.trim()
   return handle ? [{ handle: normalizeHandle(handle) }] : []
 }
+
+/** Finds the first monitored X handle mentioned in the text. */
+export function matchMentionInText(text: string, targets: readonly XMentionTarget[]): XMentionTarget | undefined {
+  if (!targets.length) return undefined
+  for (const [, handle] of text.matchAll(/(?:^|[^A-Za-z0-9_])@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/g)) {
+    const normalized = handle!.toLowerCase()
+    const target = targets.find(item => item.handle.toLowerCase() === normalized)
+    if (target) return target
+  }
+  return undefined
+}
 export type XProvider = 'cookie' | 'newsliquid'
 export interface XProviders { mentions: XProvider; search: XProvider; thread: XProvider; reply: 'cookie' }
 export const xProviders = (config: Pick<XConfig, 'readProvider' | 'mentionsProvider' | 'searchProvider' | 'threadProvider'>): XProviders => ({
@@ -335,13 +346,14 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       }
       const conversationId = tweet.conversationId ?? tweet.id
       const channel = { source: X_SOURCE, thread: `x:${conversationId}`, address: { conversationId, replyToTweetId: tweet.id, authorHandle } }
-      const defaultRepository = mention?.repository ?? query?.repository
+      const effectiveMention = mention ?? matchMentionInText(tweet.text, mentionTargets)
+      const defaultRepository = effectiveMention?.repository ?? query?.repository
       const trigger: Trigger = {
         id: triggerId(tweet.id), source: X_SOURCE, threads: [{ source: X_SOURCE, id: conversationId }],
         actor: { source: X_SOURCE, id: authorHandle, username: authorHandle }, human: true,
-        ...mention ? { addressed: 'mention' as const } : {},
+        ...effectiveMention ? { addressed: 'mention' as const } : {},
         at: isoTime(new Date(tweet.createdAt).toISOString()), text: tweet.text, channel, url: tweetUrl(authorHandle, tweet.id),
-        meta: { stream: mention ? 'mentions' : 'queries', ...mention ? { mentionHandle: mention.handle } : {},
+        meta: { stream: effectiveMention ? 'mentions' : 'queries', ...effectiveMention ? { mentionHandle: effectiveMention.handle } : {},
           ...query ? { query: query.query } : {}, ...defaultRepository ? { defaultRepository } : {},
           ...tweet.inReplyToStatusId ? { parentId: tweet.inReplyToStatusId } : {} },
       }

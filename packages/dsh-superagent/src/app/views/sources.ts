@@ -47,12 +47,18 @@ export function sourcesStatus(host: ViewHost, health: HealthMap, setup: SetupSta
     .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
       reason: store.triggers.disposition(trigger.id)?.filtered }))
   const recent = (source: string) => store.read.triggers({ source, filtered: false, since, excludePanelFollowUp: true }, 0, 10).items
-    .map(trigger => ({ id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
-      ...(trigger.url ? { url: trigger.url } : {}),
-      ...(typeof trigger.meta.stream === 'string' ? { stream: trigger.meta.stream } : {}),
-      ...(typeof trigger.meta.mentionHandle === 'string' ? { mentionHandle: trigger.meta.mentionHandle } : {}),
-      ...(typeof trigger.meta.query === 'string' ? { query: trigger.meta.query } : {}),
-    }))
+    .map(trigger => {
+      const decisionId = store.triggers.disposition(trigger.id)?.decisionId
+      const decision = decisionId ? store.decisions.get(decisionId) : undefined
+      const reason = decision?.reason[0]?.code
+      return { id: trigger.id, at: trigger.at, actor: view.actor(trigger.actor, trigger.human), preview: preview(trigger.text, 120),
+        ...(trigger.url ? { url: trigger.url } : {}),
+        ...(typeof trigger.meta.stream === 'string' ? { stream: trigger.meta.stream } : {}),
+        ...(typeof trigger.meta.mentionHandle === 'string' ? { mentionHandle: trigger.meta.mentionHandle } : {}),
+        ...(typeof trigger.meta.query === 'string' ? { query: trigger.meta.query } : {}),
+        ...(decision ? { decision: { kind: decision.kind, ...(reason ? { reason } : {}) } } : {}),
+      }
+    })
   const dropped = droppedReplies(host)
   return sources.instances().map(instance => {
     const { health: parts, ...named } = sourceHealth(sources, instance, health)

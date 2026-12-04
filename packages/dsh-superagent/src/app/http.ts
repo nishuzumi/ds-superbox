@@ -38,7 +38,7 @@ import type { SourceRegistry } from '../sources/registry.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
 import { XCliError, xRunner } from '../sources/x-cli.ts'
 import { xNewsLiquidClient } from '../sources/x-newsliquid.ts'
-import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices,
+import { extractXCookies, matchMentionInText, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices,
   xMentionTargets, xNewsLiquidKey, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProfile, xProviders, xRequestLogger, type XAccountProfile, type XConfig } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
@@ -1135,7 +1135,23 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
       return { removed, thread: params.key, context_delivery: await runtime.sessions.delivery(`subscription:${params.key}`) }
     },
     'POST triggers/:id/requeue': ({ params }) => {
-      const queued = runtime.engine.reevaluate(params.id)
+      const queued = store.atomic(() => {
+        const trigger = store.triggers.get(params.id)
+        if (trigger?.source === 'x' && !trigger.addressed) {
+          const source = store.settings().sources.x
+          const parsed = source?.enabled ? XConfigSchema.safeParse(source.config) : undefined
+          if (parsed?.success && parsed.data.mentions) {
+            const config = parsed.data
+            const account = xAccount(store.get(xAccountKey), config)
+            const matched = matchMentionInText(trigger.text, xMentionTargets(config, account?.handle))
+            if (matched) store.triggers.save({ ...trigger, addressed: 'mention', meta: {
+              ...trigger.meta, stream: 'mentions', mentionHandle: matched.handle,
+              ...(matched.repository ? { defaultRepository: matched.repository } : {}),
+            } })
+          }
+        }
+        return runtime.engine.reevaluate(params.id)
+      })
       runtime.requestPass()
       return { queued }
     },
