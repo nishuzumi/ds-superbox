@@ -121,10 +121,16 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve, onRequestLog
     const url = baseUrl + target
     let response: Response | undefined
     const headers = { Authorization: 'Bearer [redacted]', 'Content-Type': 'application/json' }
+    const argSummary = typeof body.mentionUser === 'string' ? `@${body.mentionUser}`
+      : typeof body.query === 'string' ? body.query
+        : typeof body.twId === 'string' ? body.twId
+          : typeof body.userId === 'string' ? `user:${body.userId}`
+            : typeof body.username === 'string' ? `@${body.username}` : undefined
     const log = (ok: boolean, data: unknown, error?: string) => {
       if (signal?.aborted || !onRequestLog) return
       const id = onRequestLog(sanitizeXRequest({ capability, at: new Date(at).toISOString(), provider: 'newsliquid', ok,
-        transport: 'http', method: 'POST', target, statusCode: response?.status, durationMs: Math.max(0, Date.now() - at),
+        transport: 'http', method: 'POST', target, ...(argSummary ? { argSummary } : {}),
+        statusCode: response?.status, durationMs: Math.max(0, Date.now() - at),
         request: { url, headers, body }, response: data, error }, [token]))
       if (id) onLogged?.(id)
     }

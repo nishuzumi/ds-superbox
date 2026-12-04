@@ -275,7 +275,7 @@ export class Runtime extends Service implements SourceHost {
           if ((block === 'executor' && (old.executor.model?.provider !== next.executor.model?.provider || old.executor.model?.model !== next.executor.model?.model))
             || (block === 'source:github' && githubTokenRefOf(old) !== githubTokenRefOf(next))) this.scheduleVmConfigSync(`settings:${block}`)
         },
-        wakeSource: id => { if (id === 'telegram' || id === 'github' || id === 'x') credentials.wake() } })
+        wakeSource: id => { if (id === 'telegram' || id === 'github' || id === 'x') credentials.wake(`source:${id}`) } })
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link, remote,
         repliedTo: trigger => repliedTo({ store, sources }, trigger),

@@ -185,6 +185,7 @@ async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner
     const cookies = await Promise.all([refs.authTokenRef, refs.ct0Ref].map(ref => ctx.resolveCredential?.(ref)))
       .catch(() => { throw new XCliError() })
     if (!cookies.every(Boolean)) {
+      if (previous) ctx.state.set(xAccountKey, undefined)
       if (config.queries.length) return undefined
       throw new XCliError(false, true, 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid', 'newsliquid')
     }
@@ -232,7 +233,6 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       streams.push({ stream, provider, label, ok: true, fetched: tweets.length })
       return { tweets, outcome }
     } catch (error) {
-      if (logId) outcomes.set(logId, { fetched: 0, accepted: 0, excluded: { seen: 0, self: 0, blocked: 0, filtered: 0 } })
       if (searchIntervalMs > 0 && error instanceof XCliError && error.missingCredentials) ctx.state.set(lastSearchAtKey, previousSearchAt)
       if (signal?.aborted) throw error
       streams.push({ stream, provider, label, ok: false, fetched: 0, error: error instanceof XCliError ? error.message : 'X poll failed' })
@@ -337,17 +337,24 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
       const key = sourceRequestLogsKey(X_SOURCE)
       const logs = ctx.state.get(key) ?? []
       ctx.state.set(key, logs.map(entry => {
-        const outcome = outcomes.get(entry.id)
-        return outcome ? { ...entry, outcome } : entry
+        const raw = outcomes.get(entry.id)
+        if (!raw) return entry
+        const { seen, self, blocked, filtered } = raw.excluded ?? { seen: 0, self: 0, blocked: 0, filtered: 0 }
+        const evaluated = (raw.accepted ?? 0) + seen + self + blocked + filtered
+        const outcome: SourceRequestOutcome = (raw.fetched ?? 0) > 0 && evaluated === 0
+          ? { fetched: raw.fetched }
+          : { fetched: evaluated, accepted: raw.accepted ?? 0, excluded: { seen, self, blocked, filtered } }
+        return { ...entry, outcome }
       }))
     }
     if (!signal?.aborted) {
       const key = sourcePollRunsKey(X_SOURCE)
       // If intake fails mid-run, count only entries with a known outcome.
       const fetched = accepted + excluded.seen + excluded.self + excluded.blocked + excluded.filtered
+      const fallbackProvider = config.mentions ? p.mentions : config.queries.length ? p.search : p.mentions === p.search ? p.mentions : undefined
       const run: SourcePollRun = {
         id: randomUUID(), at: new Date(startedAt).toISOString(), durationMs: Math.max(0, Date.now() - startedAt),
-        provider: streams.length ? streams.every(stream => stream.provider === streams[0]?.provider) ? streams[0]?.provider : undefined : config.readProvider,
+        provider: streams.length ? streams.every(stream => stream.provider === streams[0]?.provider) ? streams[0]?.provider : undefined : fallbackProvider,
         status, fetched, accepted, excluded, streams,
         ...(errorMessage !== undefined ? { error: errorMessage } : {}),
       }

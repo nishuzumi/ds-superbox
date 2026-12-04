@@ -163,7 +163,7 @@ export function xRunner(config: { cli?: string; authTokenRef: string; ct0Ref: st
   async function run<T>(capability: SourceRequestCapability, args: string[], parse: (output: string) => T,
     signal?: AbortSignal, onLogged?: OnLogged): Promise<T> {
     const [auth, ct0] = await Promise.all([config.authTokenRef, config.ct0Ref].map(ref => resolve(ref))).catch(() => { throw new XCliError() })
-    if (!auth || !ct0) throw new XCliError(false, true)
+    if (!auth || !ct0) throw new XCliError(false, true, undefined, 'cookie')
     if (!X_COOKIE_VALUE.test(auth) || !X_COOKIE_VALUE.test(ct0)) throw new XCliError()
     if (args.some(arg => [auth, ct0].some(secret => arg.includes(secret)))) throw new Error('X CLI argument contains an X credential')
     const cli = config.cli ?? 'twitter'
@@ -183,12 +183,15 @@ export function xRunner(config: { cli?: string; authTokenRef: string; ct0Ref: st
     const started = Date.now()
     const target = `twitter ${args[0]}`
     const secrets = [auth, ct0, ...xProxySecrets(proxy)]
+    const argSummary = capability === 'reply' ? args.at(-1)
+      : capability === 'mentions' || capability === 'search' || capability === 'thread' ? args[1]
+        : undefined
     const log = (ok: boolean, exitCode: number | undefined, response: unknown, error?: string, sentUrl?: string) => {
       if (signal?.aborted || !onRequestLog) return
       const id = onRequestLog(sanitizeXRequest({
         at: new Date(started).toISOString(), capability, provider: 'cookie', ok, transport: 'cli', method: 'CLI', target,
         durationMs: Math.max(0, Date.now() - started), exitCode, response, error,
-        ...(capability === 'reply' ? { argSummary: args.at(-1) } : {}),
+        ...(argSummary ? { argSummary } : {}),
         request: { command: capability === 'reply' ? `${target} ${args.at(-2)} [reply text omitted]` : `twitter ${args.join(' ')}`,
           credentials: { TWITTER_AUTH_TOKEN: '[redacted]', TWITTER_CT0: '[redacted]' } },
         ...(sentUrl ? { outcome: { sentUrl } } : {}),

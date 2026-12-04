@@ -762,3 +762,46 @@ it('keeps the latest 30 X request logs in order and omits in-flight cancellation
   await expect(runner.search('cancelled', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
   expect(ctx.state.get(key)).toBe(logs)
 })
+
+it('preserves outcome conservation on abort, omits outcome on failed streams, populates argSummary, and clears stale cookie account', async () => {
+  const { ctx, config } = fixture({
+    mentionsProvider: 'newsliquid', searchProvider: 'newsliquid', accountHandle: 'NewsBot',
+    queries: [{ query: 'magpie' }],
+  })
+  ctx.resolveCredential = async ref => ref === config.newsliquidTokenRef ? newsToken : undefined
+  const controller = new AbortController()
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: { id: '55', screenName: 'NewsBot' } }))
+    .mockResolvedValueOnce(Response.json({ data: [{ id: '9001', text: '@NewsBot hi', createdAt: '2026-12-04T12:00:00Z', userScreenName: 'alice', userIdStr: '101' }] }))
+    .mockImplementationOnce(async () => { controller.abort(); return Response.json({ data: [] }) })
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(pollX(ctx, config, runnerFor(ctx, config), controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  const logs = ctx.state.get(sourceRequestLogsKey('x')) ?? []
+  const mentionLog = logs.find(entry => entry.capability === 'mentions')
+  expect(mentionLog?.argSummary).toBe('@NewsBot')
+  expect(mentionLog?.outcome).toEqual({ fetched: 1 })
+
+  // Failed search stream should not have an empty outcome attached
+  const failMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: [] }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: 'query failed' }), { status: 400 }))
+  vi.stubGlobal('fetch', failMock)
+  await expect(pollX(ctx, config, runnerFor(ctx, config))).rejects.toThrow(/NewsLiquid/)
+  const afterFail = ctx.state.get(sourceRequestLogsKey('x')) ?? []
+  const failedSearch = afterFail.find(entry => entry.capability === 'search' && !entry.ok)
+  expect(failedSearch?.argSummary).toBe('magpie')
+  expect(failedSearch?.outcome).toBeUndefined()
+
+  // Missing cookies without accountHandle clears stale cached xAccountKey even when queries keep polling
+  const { ctx: ctx2, config: config2 } = fixture({
+    mentionsProvider: 'newsliquid', searchProvider: 'newsliquid', queries: [{ query: 'magpie' }],
+  })
+  ctx2.state.set(xAccountKey, {
+    refs: { authTokenRef: config2.authTokenRef, ct0Ref: config2.ct0Ref },
+    account: { handle: 'StaleBot', userId: '88', isBlueVerified: true, maxReplyLength: 4000, checkedAt: new Date().toISOString() },
+  })
+  ctx2.resolveCredential = async ref => ref === config2.newsliquidTokenRef ? newsToken : undefined
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [] })))
+  await pollX(ctx2, config2, runnerFor(ctx2, config2))
+  expect(ctx2.state.get(xAccountKey)).toBeUndefined()
+})

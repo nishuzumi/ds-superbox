@@ -1424,7 +1424,6 @@ function RecentTriggers({ items }: { items: RecentTrigger[] }) {
 type RequestLog = SourceStatusRow['requests'][number]
 type LogFilter = { failed: boolean; provider?: RequestLog['provider']; capability?: RequestLog['capability'] }
 const LOG_CAPS: readonly RequestLog['capability'][] = ['mentions', 'search', 'thread', 'reply', 'identity']
-const NO_EXCLUDED = { seen: 0, self: 0, blocked: 0, filtered: 0 }
 const pad = (value: number, width = 2) => String(value).padStart(width, '0')
 /** Local `HH:MM:SS.mmm`. */
 function logClock(at: string): string {
@@ -1458,8 +1457,8 @@ function LogOutcome({ log }: { log: RequestLog }) {
     return href ? <a className="dt-inline-link" href={href} target="_blank" rel="noopener noreferrer">{t('reqlog.openSent')}</a> : <>{t('reqlog.sent')}</>
   }
   if (outcome.fetched === undefined) return <>{t('reqlog.ok')}</>
-  return <>{log.capability === 'mentions' || log.capability === 'search'
-    ? pollCounts(t, { fetched: outcome.fetched, accepted: outcome.accepted ?? 0, excluded: outcome.excluded ?? NO_EXCLUDED })
+  return <>{(log.capability === 'mentions' || log.capability === 'search') && outcome.accepted !== undefined && outcome.excluded !== undefined
+    ? pollCounts(t, { fetched: outcome.fetched, accepted: outcome.accepted, excluded: outcome.excluded })
     : t('reqlog.items', { count: outcome.fetched })}</>
 }
 
