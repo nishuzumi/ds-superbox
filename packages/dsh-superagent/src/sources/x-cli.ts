@@ -68,10 +68,10 @@ export interface XRunner {
   reply(id: string, text: string): Promise<string | undefined>
 }
 
-/** Carries only fixed messages derived from the subprocess failure class. */
+/** A sanitized X provider failure classified for polling backoff or credential setup. */
 export class XCliError extends Error {
-  constructor(readonly rateLimited = false, readonly missingCredentials = false) {
-    super(missingCredentials ? 'Set both X credential references before enabling the Source' : rateLimited ? 'X rate limit reached' : 'X CLI request failed')
+  constructor(readonly rateLimited = false, readonly missingCredentials = false, message?: string) {
+    super(message ?? (missingCredentials ? 'Set both X credential references before enabling the Source' : rateLimited ? 'X rate limit reached' : 'X CLI request failed'))
   }
 }
 

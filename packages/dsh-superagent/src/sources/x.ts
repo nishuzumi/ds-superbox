@@ -1,11 +1,12 @@
 /** X source configuration, inbound trigger conversion, and the shared draft/auto reply path. */
 import { z } from 'zod'
 import { isoTime, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
-import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
+import { CREDENTIAL_REF_PATTERN, DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF, DEFAULT_X_NEWSLIQUID_TOKEN_REF } from '../infra/credentials.ts'
 import { family, record } from '../kv.ts'
 import { XCliError, xRunner, X_COOKIE_VALUE, xTextLength, type XIdentity, type XRunner, type XTweet } from './x-cli.ts'
 import { parseXCookies } from './x-cookies.ts'
 import type { SourceContext } from './host.ts'
+import { NEWSLIQUID_TOKEN_VALUE, normalizeNewsLiquidBaseUrl, resolveNewsLiquidToken, xNewsLiquidClient } from './x-newsliquid.ts'
 import type { SourceRegistry } from './registry.ts'
 
 export const X_SOURCE = 'x'
@@ -17,6 +18,10 @@ export const XConfigSchema = z.strictObject({
   authTokenRef: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_AUTH_TOKEN_REF),
   ct0Ref: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_CT0_REF),
   proxyUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+  readProvider: z.enum(['cookie', 'newsliquid']).default('cookie'),
+  newsliquidTokenRef: z.string().regex(CREDENTIAL_REF_PATTERN).default(DEFAULT_X_NEWSLIQUID_TOKEN_REF),
+  newsliquidBaseUrl: z.preprocess(blankToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+  accountHandle: z.preprocess(blankToUndefined, handle.optional()),
   mentions: z.boolean().default(true),
   queries: z.array(z.strictObject({
     query: z.string().trim().min(1).max(512),
@@ -38,6 +43,19 @@ export function xAccount(cached: { refs: XCredentialRefs; account: XAccountProfi
   return cached?.refs.authTokenRef === refs.authTokenRef && cached.refs.ct0Ref === refs.ct0Ref ? cached.account : undefined
 }
 export const xProfile = (identity: XIdentity): XAccountProfile => ({ ...identity, checkedAt: new Date().toISOString() })
+
+type NewsLiquidTarget = { ref: string; baseUrl: string }
+export const xNewsLiquidTarget = (config: XConfig): NewsLiquidTarget => ({
+  ref: config.newsliquidTokenRef, baseUrl: normalizeNewsLiquidBaseUrl(config.newsliquidBaseUrl),
+})
+export const xNewsLiquidKey = record<NewsLiquidTarget & { verifiedAt: string }>('x-newsliquid-status')
+const xNewsLiquidAccountKey = record<NewsLiquidTarget & { handle: string; account: XAccountProfile }>('x-newsliquid-account-profile')
+export function xNewsLiquidStatus<T extends NewsLiquidTarget>(cached: T | undefined, config: XConfig): T | undefined {
+  const { ref, baseUrl } = xNewsLiquidTarget(config)
+  return cached?.ref === ref && cached.baseUrl === baseUrl ? cached : undefined
+}
+
+export const XNewsLiquidTokenInput = z.strictObject({ token: z.string().trim().regex(NEWSLIQUID_TOKEN_VALUE) })
 
 export const XCredentialsInput = z.union([
   z.strictObject({ authToken: z.string().max(4096).regex(X_COOKIE_VALUE), ct0: z.string().max(4096).regex(X_COOKIE_VALUE) }),
@@ -69,7 +87,16 @@ const attemptsKey = record<number[]>('x-send-attempts')
 const seenKey = record<string[]>('x-seen-tweets')
 const triggerId = (id: string) => `x:${id}`
 export const tweetUrl = (author: string, id: string) => `https://x.com/${normalizeHandle(author)}/status/${id}`
-export const runnerFor = (ctx: SourceContext, config: XConfig): XRunner => xRunner(config, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
+export function runnerFor(ctx: SourceContext, config: XConfig): XRunner {
+  const resolve = (ref: string) => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined)
+  const cookieRunner = xRunner(config, resolve)
+  if (config.readProvider === 'cookie') return cookieRunner
+  const newsliquid = xNewsLiquidClient(config, resolve)
+  return {
+    whoami: config.accountHandle ? signal => newsliquid.userInfo(config.accountHandle!, signal) : cookieRunner.whoami,
+    mentions: newsliquid.mentions, search: newsliquid.search, thread: newsliquid.thread, reply: cookieRunner.reply,
+  }
+}
 
 /** Compiles comma/Chinese-comma separated keywords into an X OR query while preserving native X search syntax. */
 export function compileXSearchQuery(raw: string): string {
@@ -97,17 +124,48 @@ export function compileXSearchQuery(raw: string): string {
   return terms.map(term => /\s/.test(term) && !/^["'(].*["')]$/.test(term) ? `"${term}"` : term).join(' OR ')
 }
 
-export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<void> {
+async function pollIdentity(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<XIdentity | undefined> {
+  if (config.readProvider === 'newsliquid' && config.accountHandle) {
+    const handle = normalizeHandle(config.accountHandle)
+    const cached = xNewsLiquidStatus(ctx.state.get(xNewsLiquidAccountKey), config)
+    if (cached?.handle === handle && Date.now() - Date.parse(cached.account.checkedAt) < 3600_000) return cached.account
+    const account = xProfile(await runner.whoami(signal))
+    signal?.throwIfAborted()
+    ctx.state.set(xNewsLiquidAccountKey, { ...xNewsLiquidTarget(config), handle, account })
+    return account
+  }
+
+  const refs = { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }
+  const previous = xAccount(ctx.state.get(xAccountKey), refs)
+  if (config.readProvider === 'newsliquid') {
+    if (previous || !config.mentions) return previous
+    const cookies = await Promise.all([refs.authTokenRef, refs.ct0Ref].map(ref => ctx.resolveCredential?.(ref)))
+      .catch(() => { throw new XCliError() })
+    if (!cookies.every(Boolean)) {
+      if (config.queries.length) return undefined
+      throw new XCliError(false, true, 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid')
+    }
+  }
+
   const account = await runner.whoami(signal)
   signal?.throwIfAborted()
-  const previous = xAccount(ctx.state.get(xAccountKey), config)
   if (previous?.handle !== account.handle || previous.userId !== account.userId || previous.isBlueVerified !== account.isBlueVerified
     || Date.now() - Date.parse(previous.checkedAt) >= 3600_000) {
-    ctx.state.set(xAccountKey, { refs: { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }, account: xProfile(account) })
+    ctx.state.set(xAccountKey, { refs, account: xProfile(account) })
   }
+  return account
+}
+
+export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner, signal?: AbortSignal): Promise<void> {
+  if (config.readProvider === 'newsliquid' && !config.mentions && !config.queries.length) {
+    await resolveNewsLiquidToken(config.newsliquidTokenRef, ref => ctx.resolveCredential?.(ref) ?? Promise.resolve(undefined))
+    return
+  }
+  const account = await pollIdentity(ctx, config, runner, signal)
+  signal?.throwIfAborted()
   const seen = new Set(ctx.state.get(seenKey) ?? [])
   const blocked = new Set(config.blockedHandles.map(item => normalizeHandle(item.id)))
-  const mentions = config.mentions ? await runner.mentions(account.handle, signal) : []
+  const mentions = config.mentions && account ? await runner.mentions(account.handle, signal) : []
   const addressed = new Set(mentions.map(tweet => tweet.id))
   const entries = new Map<string, { tweet: XTweet; query?: XConfig['queries'][number] }>(mentions.map(tweet => [tweet.id, { tweet }]))
   for (const query of config.queries) {
@@ -118,7 +176,7 @@ export async function pollX(ctx: SourceContext, config: XConfig, runner: XRunner
   for (const { tweet, query } of [...entries.values()].sort((a, b) => Date.parse(a.tweet.createdAt) - Date.parse(b.tweet.createdAt))) {
     signal?.throwIfAborted()
     const authorHandle = normalizeHandle(tweet.author.username)
-    if (tweet.authorId === account.userId || authorHandle === normalizeHandle(account.handle) || blocked.has(authorHandle)
+    if ((account && (tweet.authorId === account.userId || authorHandle === normalizeHandle(account.handle))) || blocked.has(authorHandle)
       || seen.has(tweet.id) || ctx.triggers.get(triggerId(tweet.id))) continue
     const conversationId = tweet.conversationId ?? tweet.id
     const channel = { source: X_SOURCE, thread: `x:${conversationId}`, address: { conversationId, replyToTweetId: tweet.id, authorHandle } }
@@ -196,6 +254,10 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
       return url
     } catch (error) {
       if (error instanceof XCliError && error.rateLimited) throw new XDraftError(429, error.message)
+      if (error instanceof XCliError && error.missingCredentials) {
+        state.set(attemptsKey, attempts)
+        throw new XDraftError(409, 'Configure X cookies (auth_token & ct0) to send replies')
+      }
       throw error
     } finally { sendingId = undefined }
   }

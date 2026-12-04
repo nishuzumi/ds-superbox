@@ -14,6 +14,7 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
 import { GITHUB_REPO_SLUG, SETUP_FIELDS } from '../../src/deployment.ts'
+import type { CredentialSource } from '../../src/infra/credentials.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
 import { feishuChannel } from '../../src/sources/feishu-trigger.ts'
@@ -24,7 +25,7 @@ import type { Health } from '../../src/sources/host.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'
 import type { LocalThreadPage, LocalThreadSummary } from '../../src/sources/local-store.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../../src/sources/telegram-http.ts'
-import { extractXCookies, XConfigSchema, XCredentialsInput, xTextLength } from '../../src/sources/x.ts'
+import { extractXCookies, XConfigSchema, XCredentialsInput, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xTextLength } from '../../src/sources/x.ts'
 import { testDeployment } from './deployment.ts'
 
 export const MEMBER = 'ou_alice'
@@ -137,6 +138,7 @@ export interface PanelServer {
   xAccount?: XAccountProfile
   /** X cookies injected by environment variables: configured but not writable, so the panel cannot clear them. */
   xEnvCredentials?: boolean
+  xNewsLiquid?: { ref: string; baseUrl: string; verifiedAt: string; source: CredentialSource }
   /** Refusal the next `POST x/drafts/:id/send` answers with, then cleared. */
   xSendRefusal?: { status: 409 | 429; error: string }
 }
@@ -453,12 +455,18 @@ function stopWebhookFixture() {
 }
 
 function describeFakeXCredential(): XCredentialView {
-  const { authTokenRef, ct0Ref } = XConfigSchema.parse(server.settings.sources.x?.config ?? {})
+  const config = XConfigSchema.parse(server.settings.sources.x?.config ?? {})
+  const { authTokenRef, ct0Ref, readProvider } = config
+  const target = xNewsLiquidTarget(config)
+  const token = server.xNewsLiquid?.ref === target.ref ? server.xNewsLiquid : undefined
+  const verified = xNewsLiquidStatus(token, config)
   const { xAccount, xEnvCredentials } = server
   const status = xEnvCredentials ? { configured: true, writable: true, source: 'env' as const }
     : { configured: Boolean(xAccount), writable: true, ...(xAccount ? { source: 'file' as const } : {}) }
   return { configured: status.configured, authToken: { ref: authTokenRef, ...status }, ct0: { ref: ct0Ref, ...status },
-    ...(xAccount ? { account: xAccount } : {}) }
+    ...(xAccount ? { account: xAccount } : {}), readProvider,
+    newsliquid: { ...target, configured: Boolean(token), writable: !token || token.source === 'file',
+      ...(token ? { source: token.source } : {}), ...(verified ? { verifiedAt: verified.verifiedAt } : {}) } }
 }
 
 const ROUTES: { [K in keyof FullApi]: Route<K> } = {
@@ -509,6 +517,25 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   } },
   'DELETE credentials/x': { answer: () => {
     delete server.xAccount
+    return describeFakeXCredential()
+  } },
+  'PUT credentials/x/newsliquid': { body: true, answer: ({ body }) => {
+    if (!XNewsLiquidTokenInput.safeParse(body).success) return refuse(400, 'Invalid NewsLiquid API token format')
+    const { newsliquid: { ref, baseUrl, writable } } = describeFakeXCredential()
+    if (!writable) return refuse(409, 'The NewsLiquid token is read-only')
+    server.xNewsLiquid = { ref, baseUrl, verifiedAt: new Date().toISOString(), source: 'file' }
+    return describeFakeXCredential()
+  } },
+  'POST credentials/x/newsliquid/verify': { answer: () => {
+    const { newsliquid: { ref, baseUrl, source } } = describeFakeXCredential()
+    if (!source) return refuse(400, 'Set the NewsLiquid API token before enabling NewsLiquid reading')
+    server.xNewsLiquid = { ref, baseUrl, verifiedAt: new Date().toISOString(), source }
+    return describeFakeXCredential()
+  } },
+  'DELETE credentials/x/newsliquid': { answer: () => {
+    const { newsliquid } = describeFakeXCredential()
+    if (!newsliquid.writable) return refuse(409, 'The NewsLiquid token is read-only')
+    if (newsliquid.configured) delete server.xNewsLiquid
     return describeFakeXCredential()
   } },
   'GET credentials/telegram': { answer: describeFakeTelegramCredential },

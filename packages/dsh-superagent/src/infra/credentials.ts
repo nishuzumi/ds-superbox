@@ -10,6 +10,7 @@ export const DEFAULT_TELEGRAM_TOKEN_REF = 'TELEGRAM_BOT_TOKEN'
 export const DEFAULT_GITHUB_TOKEN_REF = 'GITHUB_TOKEN'
 export const DEFAULT_X_AUTH_TOKEN_REF = 'X_AUTH_TOKEN'
 export const DEFAULT_X_CT0_REF = 'X_CT0'
+export const DEFAULT_X_NEWSLIQUID_TOKEN_REF = 'OPENNEWS_TOKEN'
 export const CREDENTIAL_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 export const GITHUB_TOKEN_PATTERN = /^(?:gh[pousr]_[A-Za-z0-9_]{16,380}|github_pat_[A-Za-z0-9_]{20,380}|[A-Za-z0-9_.-]{20,400})$/
 

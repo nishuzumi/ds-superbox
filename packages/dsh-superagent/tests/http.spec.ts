@@ -15,7 +15,7 @@ import type { HttpHost } from '../src/app/http.ts'
 import { createCredentialStore } from '../src/infra/credentials.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
-import { xAccountKey } from '../src/sources/x.ts'
+import { xAccountKey, xNewsLiquidKey } from '../src/sources/x.ts'
 
 type Handler = (req: unknown, res: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
@@ -367,7 +367,8 @@ console.log(JSON.stringify({ ok: true, schema_version: '1', data: { user: { id: 
     }
     expect((await serve(host)('GET', endpoint)).status).toBe(401)
     expect(await request('GET', endpoint, undefined, owner)).toEqual({ status: 200, body: { configured: false,
-      authToken: { ref: 'TEST_AUTH', configured: false, writable: true }, ct0: { ref: 'TEST_CSRF', configured: false, writable: true } } })
+      authToken: { ref: 'TEST_AUTH', configured: false, writable: true }, ct0: { ref: 'TEST_CSRF', configured: false, writable: true },
+      readProvider: 'cookie', newsliquid: { ref: 'OPENNEWS_TOKEN', baseUrl: 'https://ai.6551.io', configured: false, writable: true } } })
     expect((await request('POST', `${endpoint}/verify`, undefined, owner)).status).toBe(400)
     expect(await request('PUT', endpoint, { rawCookie: `auth_token=${auth}` }, owner)).toEqual({ status: 400, body: { error: 'Missing ct0 cookie' } })
     expect((await request('PUT', endpoint, { authToken: auth, ct0: csrf, rawCookie: '' }, owner)).status).toBe(400)
@@ -404,6 +405,110 @@ console.log(JSON.stringify({ ok: true, schema_version: '1', data: { user: { id: 
     expect(store.get(xAccountKey)).toBeUndefined()
     expect(saved.size).toBe(0)
     expect(wakes).toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+    credentials.dispose()
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('verifies and stores NewsLiquid tokens write-only, restores failed changes, and clears only file credentials', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'http-newsliquid-'))
+  const store = new Store(join(dir, 'test.sqlite'))
+  const token = 'fixture-newsliquid-value', rejectedToken = 'fixture-newsliquid-rejected', failWrite = 'fixture-newsliquid-write-error'
+  const ref = 'TEST_NEWSLIQUID', cookie = 'fixture-x-cookie'
+  const saved = new Map([['X_AUTH_TOKEN', cookie]])
+  let environmentToken: string | undefined
+  const native = {
+    resolve: async (key: string) => saved.get(key) ?? (key === ref ? environmentToken : undefined),
+    describe: async (key: string) => ({ configured: saved.has(key) || (key === ref && !!environmentToken),
+      source: key === ref && !saved.has(key) && environmentToken ? 'project-env' : 'file', writable: true }),
+    set: vi.fn(async (key: string, value: string) => {
+      saved.set(key, value)
+      if (value === failWrite) throw new Error(value)
+    }),
+    unset: vi.fn(async (key: string) => { saved.delete(key) }),
+  }
+  const credentials = createCredentialStore({ get: (name: string) => name === 'credentials' ? native : undefined }, dir)
+  const wakes = vi.fn()
+  credentials.subscribe(wakes)
+  const config = { readProvider: 'newsliquid', newsliquidTokenRef: ref, newsliquidBaseUrl: 'https://news.example///', accountHandle: '@NewsBot' }
+  const request = serve({ store, credentials }, '127.0.0.1', connection)
+  const endpoint = 'credentials/x/newsliquid'
+  const owner = { cookie: 'owner' }
+  const user = { data: { id: '42', username: 'NewsBot' } }
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => (
+    new Headers(init?.headers).get('Authorization') === `Bearer ${rejectedToken}`
+      ? Response.json({ error: rejectedToken }, { status: 401 }) : Response.json(user)
+  ))
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    store.saveSettings({ sources: { x: { enabled: true, config } } })
+    for (const [method, path] of [['PUT', endpoint], ['POST', `${endpoint}/verify`], ['DELETE', endpoint]] as const) {
+      expect((await request(method, path)).status).toBe(401)
+      expect((await request(method, path, undefined, { cookie: 'manager' })).status).toBe(403)
+      expect((await request(method, path, undefined, { ...owner, origin: 'https://evil.example' })).status).toBe(403)
+    }
+    expect(await request('GET', 'credentials/x', undefined, owner)).toMatchObject({ status: 200, body: { configured: false,
+      readProvider: 'newsliquid', newsliquid: { ref, baseUrl: 'https://news.example', configured: false, writable: true } } })
+    expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 400 })
+    expect(await request('PUT', endpoint, { token: `${token}\r\nHeader: x` }, owner)).toEqual({ status: 400, body: { error: 'Invalid NewsLiquid API token format' } })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await request('PUT', endpoint, { token: rejectedToken }, owner)).toEqual({ status: 502, body: { error: 'NewsLiquid rejected the API token' } })
+    expect(native.set).not.toHaveBeenCalled()
+    expect(store.get(xNewsLiquidKey)).toBeUndefined()
+
+    const started = Promise.withResolvers<void>()
+    const validation = Promise.withResolvers<Response>()
+    fetchMock.mockImplementationOnce(() => { started.resolve(); return validation.promise })
+    const saving = request('PUT', endpoint, { token: ` ${token} ` }, owner)
+    await started.promise
+    try {
+      expect(await request('DELETE', endpoint, undefined, owner)).toMatchObject({ status: 409 })
+      expect(await request('POST', 'credentials/x/verify', undefined, owner)).toMatchObject({ status: 409 })
+      expect(native.set).not.toHaveBeenCalled()
+    } finally { validation.resolve(Response.json(user)) }
+    const configured = await saving
+    expect(configured).toMatchObject({ status: 200, body: { configured: false, readProvider: 'newsliquid',
+      newsliquid: { ref, baseUrl: 'https://news.example', configured: true, writable: true, source: 'file', verifiedAt: expect.any(String) } } })
+    expect(configured.body).not.toHaveProperty('account')
+    expect(fetchMock).toHaveBeenLastCalledWith('https://news.example/open/twitter_user_info', expect.objectContaining({
+      body: JSON.stringify({ username: 'NewsBot' }), headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+    }))
+    expect(saved.get(ref)).toBe(token)
+    expect(wakes).toHaveBeenCalledWith(ref)
+    expect(JSON.stringify(configured)).not.toContain(token)
+    const verified = store.get(xNewsLiquidKey)
+    expect(verified).toEqual({ ref, baseUrl: 'https://news.example', verifiedAt: expect.any(String) })
+    expect(store.get(xAccountKey)).toBeUndefined()
+
+    expect(await request('PUT', endpoint, { token: failWrite }, owner)).toEqual({ status: 502, body: { error: 'X credentials are unavailable' } })
+    expect(saved.get(ref)).toBe(token)
+    expect(store.get(xNewsLiquidKey)).toEqual(verified)
+    store.saveSettings({ sources: { x: { enabled: true, config: { ...config, newsliquidBaseUrl: 'https://mirror.example' } } } })
+    expect((await request('GET', 'credentials/x', undefined, owner)).body.newsliquid).not.toHaveProperty('verifiedAt')
+    expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 200, body: {
+      newsliquid: { baseUrl: 'https://mirror.example', verifiedAt: expect.any(String) } } })
+    expect(fetchMock).toHaveBeenLastCalledWith('https://mirror.example/open/twitter_user_info', expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+    }))
+
+    wakes.mockClear()
+    expect(await request('DELETE', endpoint, undefined, owner)).toMatchObject({ status: 200, body: {
+      newsliquid: { configured: false, writable: true }, authToken: { configured: true } } })
+    expect(saved).toEqual(new Map([['X_AUTH_TOKEN', cookie]]))
+    expect(store.get(xNewsLiquidKey)).toBeUndefined()
+    expect(wakes).toHaveBeenCalledWith(ref)
+
+    environmentToken = token
+    expect(await request('POST', `${endpoint}/verify`, undefined, owner)).toMatchObject({ status: 200, body: {
+      newsliquid: { configured: true, writable: false, source: 'project-env', verifiedAt: expect.any(String) } } })
+    expect(await request('DELETE', endpoint, undefined, owner)).toMatchObject({ status: 409 })
+    expect(await request('PUT', endpoint, { token: rejectedToken }, owner)).toMatchObject({ status: 409 })
+    expect(native.unset).toHaveBeenCalledExactlyOnceWith(ref)
+    expect(await credentials.resolve(ref)).toBe(environmentToken)
+    expect(JSON.stringify(store.db.prepare('SELECT value FROM kv').all())).not.toContain(token)
   } finally {
     vi.unstubAllGlobals()
     credentials.dispose()

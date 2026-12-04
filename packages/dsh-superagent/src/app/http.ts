@@ -36,7 +36,9 @@ import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { TELEGRAM_TOKEN_PATTERN } from '../sources/telegram-http.ts'
 import { XCliError, xRunner } from '../sources/x-cli.ts'
-import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices, xProfile, type XAccountProfile, type XConfig } from '../sources/x.ts'
+import { xNewsLiquidClient } from '../sources/x-newsliquid.ts'
+import { extractXCookies, xAccount, xAccountKey, XConfigSchema, XCredentialsInput, XDraftError, XDraftStatus, xDraftServices,
+  xNewsLiquidKey, xNewsLiquidStatus, xNewsLiquidTarget, XNewsLiquidTokenInput, xProfile, type XAccountProfile, type XConfig } from '../sources/x.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
@@ -494,15 +496,20 @@ function xCredentialRoutes(runtime: HttpHost) {
   const { credentials, store } = runtime
   let busy = false
   const config = () => xConfig(store.settings())
+  async function read(ref: string) {
+    const { configured, source, writable } = await credentials.describe(ref)
+    return { ref, configured, ...(source ? { source } : {}), writable: writable && credentials.native === true }
+  }
   async function describe(refs = config()) {
-    const read = async (ref: string) => {
-      const { configured, source, writable } = await credentials.describe(ref)
-      return { ref, configured, ...(source ? { source } : {}), writable: writable && credentials.native === true }
-    }
-    const [authToken, ct0] = await Promise.all([read(refs.authTokenRef), read(refs.ct0Ref)])
+    const target = xNewsLiquidTarget(refs)
+    const [authToken, ct0, token] = await Promise.all([read(refs.authTokenRef), read(refs.ct0Ref), read(target.ref)])
     const configured = authToken.configured && ct0.configured
     const account = configured && !busy ? xAccount(store.get(xAccountKey), refs) : undefined
-    return { configured, authToken, ct0, ...(account ? { account } : {}) }
+    const verified = token.configured && !busy ? xNewsLiquidStatus(store.get(xNewsLiquidKey), refs) : undefined
+    return { configured, authToken, ct0, ...(account ? { account } : {}), readProvider: refs.readProvider,
+      newsliquid: { ...token, baseUrl: target.baseUrl, writable: token.writable && (!token.source || token.source === 'file')
+        && token.ref !== refs.authTokenRef && token.ref !== refs.ct0Ref,
+        ...(verified ? { verifiedAt: verified.verifiedAt } : {}) } }
   }
   async function safe<T>(work: () => Promise<T>): Promise<T> {
     try { return await work() }
@@ -511,6 +518,13 @@ function xCredentialRoutes(runtime: HttpHost) {
       throw new RouteError(502, 'X credentials are unavailable')
     }
   }
+  const exclusive = (work: () => Promise<void>) => safe(async () => {
+    if (busy) throw new RouteError(409, 'An X credential operation is already in progress')
+    busy = true
+    try { await work() }
+    finally { busy = false }
+    return describe()
+  })
   async function verify(refs: XConfig, resolve: CredentialStore['resolve']): Promise<XAccountProfile> {
     try { return xProfile(await xRunner(refs, resolve).whoami()) }
     catch (error) {
@@ -524,60 +538,103 @@ function xCredentialRoutes(runtime: HttpHost) {
       throw new RouteError(409, 'X credential references changed. Try again.')
     }
   }
-  const update = (method: 'verify' | 'delete' | { authToken: string; ct0: string }) => safe(async () => {
-    if (busy) throw new RouteError(409, 'An X credential operation is already in progress')
-    busy = true
-    try {
-      const current = config()
-      const refs = { authTokenRef: current.authTokenRef, ct0Ref: current.ct0Ref }
-      const view = await describe(current)
-      if (method === 'verify') {
-        if (!view.configured) throw new RouteError(400, 'Configure both X cookies first')
-        const account = await verify(current, ref => credentials.resolve(ref))
-        assertCurrent(current)
-        store.set(xAccountKey, { refs, account })
+  const update = (method: 'verify' | 'delete' | { authToken: string; ct0: string }) => exclusive(async () => {
+    const current = config()
+    const refs = { authTokenRef: current.authTokenRef, ct0Ref: current.ct0Ref }
+    const slots = await Promise.all([read(refs.authTokenRef), read(refs.ct0Ref)])
+    if (method === 'verify') {
+      if (!slots.every(slot => slot.configured)) throw new RouteError(400, 'Configure both X cookies first')
+      const account = await verify(current, ref => credentials.resolve(ref))
+      assertCurrent(current)
+      store.set(xAccountKey, { refs, account })
+    } else {
+      const writable = method === 'delete'
+        ? slots.filter(slot => slot.configured && slot.source === 'file' && slot.writable)
+        : slots.filter(slot => slot.writable)
+      let account: XAccountProfile | undefined
+      if (method === 'delete') {
+        if (!writable.length && slots.some(slot => slot.configured)) {
+          throw new RouteError(409, 'X credentials come from environment variables and cannot be cleared here')
+        }
       } else {
-        const slots = method === 'delete'
-          ? [view.authToken, view.ct0].filter(slot => slot.configured && slot.source === 'file' && slot.writable)
-          : [view.authToken, view.ct0].filter(slot => slot.writable)
-        let account: XAccountProfile | undefined
-        if (method === 'delete') {
-          if (!slots.length && (view.authToken.configured || view.ct0.configured)) {
-            throw new RouteError(409, 'X credentials come from environment variables and cannot be cleared here')
-          }
-        } else {
-          if (refs.authTokenRef === refs.ct0Ref) throw new RouteError(400, 'Use distinct references for auth_token and ct0')
-          if (slots.length !== 2) throw new RouteError(409, 'Both X credential references must be writable in DSH')
-          account = await verify(current, async ref => ref === refs.authTokenRef ? method.authToken : method.ct0)
+        if (refs.authTokenRef === refs.ct0Ref) throw new RouteError(400, 'Use distinct references for auth_token and ct0')
+        if (writable.length !== 2) throw new RouteError(409, 'Both X credential references must be writable in DSH')
+        account = await verify(current, async ref => ref === refs.authTokenRef ? method.authToken : method.ct0)
+      }
+      assertCurrent(current)
+      const original = await Promise.all(writable.map(slot => slot.source === 'file' ? credentials.resolve(slot.ref) : undefined))
+      let changed = 0
+      try {
+        for (const slot of writable) {
+          changed++
+          if (method !== 'delete') await credentials.set(slot.ref, slot.ref === refs.authTokenRef ? method.authToken : method.ct0)
+          else await credentials.unset(slot.ref)
         }
         assertCurrent(current)
-        const original = await Promise.all(slots.map(slot => slot.source === 'file' ? credentials.resolve(slot.ref) : undefined))
-        let changed = 0
-        try {
-          for (const slot of slots) {
-            changed++
-            if (method !== 'delete') await credentials.set(slot.ref, slot.ref === refs.authTokenRef ? method.authToken : method.ct0)
-            else await credentials.unset(slot.ref)
-          }
-          assertCurrent(current)
-          if (account) store.set(xAccountKey, { refs, account })
-          else store.delete(xAccountKey)
-        } catch (error) {
-          let rollbackFailed = false
-          for (let index = changed - 1; index >= 0; index--) {
-            const { ref } = slots[index]!
-            const value = original[index]
-            try { if (value === undefined) await credentials.unset(ref); else await credentials.set(ref, value) }
-            catch { rollbackFailed = true }
-          }
-          if (rollbackFailed) throw new RouteError(502, 'X credential update could not be fully restored')
-          throw error
-        } finally { if (changed > 0) credentials.wake(refs.authTokenRef) }
-      }
-    } finally { busy = false }
-    return describe()
+        if (account) store.set(xAccountKey, { refs, account })
+        else store.delete(xAccountKey)
+      } catch (error) {
+        let rollbackFailed = false
+        for (let index = changed - 1; index >= 0; index--) {
+          const { ref } = writable[index]!
+          const value = original[index]
+          try { if (value === undefined) await credentials.unset(ref); else await credentials.set(ref, value) }
+          catch { rollbackFailed = true }
+        }
+        if (rollbackFailed) throw new RouteError(502, 'X credential update could not be fully restored')
+        throw error
+      } finally { if (changed > 0) credentials.wake(refs.authTokenRef) }
+    }
   })
-  return { get: () => safe(() => describe()), update }
+  const updateNewsLiquid = (method: 'verify' | 'delete' | { token: string }) => exclusive(async () => {
+    const current = config()
+    const target = xNewsLiquidTarget(current)
+    const { ref } = target
+    const status = await credentials.describe(ref)
+    if (method !== 'verify') {
+      if (ref === current.authTokenRef || ref === current.ct0Ref) throw new RouteError(409, 'Use a separate credential reference for NewsLiquid')
+      if (status.source && status.source !== 'file') throw new RouteError(409, 'The NewsLiquid token comes from an environment variable and is read-only')
+      if ((method !== 'delete' || status.configured) && (!status.writable || !credentials.native)) {
+        throw new RouteError(409, 'The NewsLiquid credential reference must be writable in DSH')
+      }
+    }
+    const assertTarget = () => {
+      const latest = config()
+      if (!xNewsLiquidStatus(target, latest) || (method !== 'delete' && current.accountHandle !== latest.accountHandle)
+        || (method !== 'verify' && (ref === latest.authTokenRef || ref === latest.ct0Ref))) {
+        throw new RouteError(409, 'NewsLiquid credential settings changed. Try again.')
+      }
+    }
+    if (method !== 'delete') {
+      const resolve = method === 'verify' ? (key: string) => credentials.resolve(key) : async () => method.token
+      try { await xNewsLiquidClient(current, resolve).verify(current.accountHandle) }
+      catch (error) {
+        if (error instanceof XCliError) throw new RouteError(error.missingCredentials ? 400 : 502, error.message)
+        throw new RouteError(502, 'NewsLiquid token verification failed')
+      }
+    }
+    const verified = { ...target, verifiedAt: new Date().toISOString() }
+    if (method === 'verify' || (method === 'delete' && !status.configured)) {
+      assertTarget()
+      if (method === 'verify') store.set(xNewsLiquidKey, verified)
+      else store.delete(xNewsLiquidKey)
+      return
+    }
+    const original = status.source === 'file' ? await credentials.resolve(ref) : undefined
+    assertTarget()
+    try {
+      if (method === 'delete') await credentials.unset(ref)
+      else await credentials.set(ref, method.token)
+      assertTarget()
+      if (method === 'delete') store.delete(xNewsLiquidKey)
+      else store.set(xNewsLiquidKey, verified)
+    } catch (error) {
+      try { if (original === undefined) await credentials.unset(ref); else await credentials.set(ref, original) }
+      catch { throw new RouteError(502, 'The NewsLiquid credential update could not be fully restored') }
+      throw error
+    } finally { credentials.wake(ref) }
+  })
+  return { get: () => safe(() => describe()), update, updateNewsLiquid }
 }
 function telegramTokenRef(runtime: HttpHost): string {
   const raw = (runtime.store.settings().sources.telegram?.config as Record<string, unknown> | undefined)?.tokenRef
@@ -922,6 +979,13 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
     },
     'POST credentials/x/verify': () => xCredentials.update('verify'),
     'DELETE credentials/x': () => xCredentials.update('delete'),
+    'PUT credentials/x/newsliquid': async ({ body }) => {
+      const input = XNewsLiquidTokenInput.safeParse(await body(8192))
+      if (!input.success) throw new RouteError(400, 'Invalid NewsLiquid API token format')
+      return xCredentials.updateNewsLiquid(input.data)
+    },
+    'POST credentials/x/newsliquid/verify': () => xCredentials.updateNewsLiquid('verify'),
+    'DELETE credentials/x/newsliquid': () => xCredentials.updateNewsLiquid('delete'),
     'GET credentials/telegram': () => describeTelegramCredential(runtime),
     'PUT credentials/telegram': async ({ body }) => {
       const raw = await body(8192)

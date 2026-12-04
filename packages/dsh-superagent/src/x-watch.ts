@@ -6,9 +6,9 @@ import { XCliError } from './sources/x-cli.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
-import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xReplies, type XConfig, type XReplies } from './sources/x.ts'
+import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xReplies, type XConfig, type XReplies } from './sources/x.ts'
 
-const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[] }[]>('x-thread-context')
+const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[]; newsliquid?: { ref: string; baseUrl: string } }[]>('x-thread-context')
 
 export function xKind(context: () => SourceContext, replies: () => XReplies): SourceKind<XConfig> {
   return {
@@ -17,6 +17,13 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
     description: { zh: '接收 X 上的提及和关键词搜索结果，回复已记录的推文。', en: 'Receive X mentions and keyword search results, and reply to recorded posts.' },
     schema: XConfigSchema,
     fields: [
+      { key: 'readProvider', type: 'select', label: { zh: '读取来源', en: 'Read provider' },
+        hint: { zh: '选择如何读取提及、搜索结果和推文串。发送回复始终使用 Cookie。',
+          en: 'Choose how to read mentions, search results, and threads. Sending replies always uses cookies.' },
+        options: [
+          { value: 'cookie', label: { zh: 'Cookie（twitter-cli）', en: 'Cookies (twitter-cli)' } },
+          { value: 'newsliquid', label: { zh: 'NewsLiquid（6551）', en: 'NewsLiquid (6551)' } },
+        ] },
       { key: 'mentions', type: 'switch', label: { zh: '接收提及', en: 'Receive mentions' },
         hint: { zh: '打开后，别人在 X 上直接 @ 机器人账号的推文都会收到。', en: 'Receive X posts that directly mention the bot account.' } },
       { key: 'queries', type: 'rows', label: { zh: '关键词搜索（可选）', en: 'Keyword searches (optional)' },
@@ -46,6 +53,13 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
       { key: 'authTokenRef', type: 'text', advanced: true, label: { zh: 'Auth Token 凭据引用', en: 'Auth Token credential reference' } },
       { key: 'ct0Ref', type: 'text', advanced: true, label: { zh: 'CT0 凭据引用', en: 'CT0 credential reference' } },
       { key: 'proxyUrl', type: 'text', advanced: true, label: { zh: '代理 URL', en: 'Proxy URL' } },
+      { key: 'accountHandle', type: 'text', advanced: true, label: { zh: '监控提及的 X 账号', en: 'X handle to monitor' },
+        hint: { zh: '使用 NewsLiquid 时可填写，如 @my_bot。留空时沿用 Cookie 登录账号。',
+          en: 'Set a handle such as @my_bot for NewsLiquid mentions. Leave blank to use the cookie account.' } },
+      { key: 'newsliquidTokenRef', type: 'text', advanced: true, label: { zh: 'NewsLiquid Token 凭据引用', en: 'NewsLiquid token credential reference' },
+        hint: { zh: '默认使用 OPENNEWS_TOKEN。请在凭据面板保存 Token。', en: 'Defaults to OPENNEWS_TOKEN. Save the token in the credentials panel.' } },
+      { key: 'newsliquidBaseUrl', type: 'text', advanced: true, label: { zh: 'NewsLiquid API 地址', en: 'NewsLiquid API URL' },
+        hint: { zh: '留空时使用 https://ai.6551.io。', en: 'Leave blank to use https://ai.6551.io.' } },
     ],
     scope: ({ meta }, config) => {
       if (meta.stream === 'mentions' && config.mentions) return { listened: true, observed: false, row: 'mentions' }
@@ -65,14 +79,16 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
         if (!id) return { messages: [], body: {} }
         const cache = ctx.state.get(CONTEXT) ?? []
         const now = Date.now()
-        let messages = cache.find(item => item.id === id && now - item.at < 300_000)?.messages
+        const newsliquid = config.readProvider === 'newsliquid' ? xNewsLiquidTarget(config) : undefined
+        let messages = cache.find(item => item.id === id && now - item.at < 300_000
+          && (newsliquid ? xNewsLiquidStatus(item.newsliquid, config) : !item.newsliquid))?.messages
         if (!messages) {
           messages = (await runnerFor(ctx, config).thread(id)).slice(0, 40).map(tweet => ({
             id: tweet.id, from: tweet.author.username, at: new Date(tweet.createdAt).toISOString(), text: tweet.text.slice(0, 4000),
             url: tweetUrl(tweet.author.username, tweet.id), ...tweet.inReplyToStatusId ? { reply_to: tweet.inReplyToStatusId } : {},
           }))
           const current = ctx.state.get(CONTEXT) ?? []
-          ctx.state.set(CONTEXT, [...current.filter(item => item.id !== id), { id, at: now, messages }].slice(-64))
+          ctx.state.set(CONTEXT, [...current.filter(item => item.id !== id), { id, at: now, messages, ...newsliquid ? { newsliquid } : {} }].slice(-64))
         }
         if (part === 'root') messages = messages.filter(message => message.id === trigger.channel?.address.conversationId)
         if (part === 'parent') messages = messages.filter(message => message.id === trigger.meta.parentId)
@@ -150,7 +166,7 @@ async function watchX(ctx: SourceContext, signal: AbortSignal): Promise<void> {
           if (error instanceof XCliError && error.missingCredentials) {
             failures = rateFailures = 0
             readyOnce = false
-            ctx.state.set(xAccountKey, undefined)
+            if (config.readProvider === 'cookie') ctx.state.set(xAccountKey, undefined)
             ctx.report(X_SOURCE, { state: 'paused', detail: error.message })
             await waitPause(seconds * 1000)
             continue

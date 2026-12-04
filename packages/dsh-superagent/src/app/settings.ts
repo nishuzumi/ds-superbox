@@ -9,7 +9,8 @@ import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { TelegramConfigSchema } from '../sources/telegram.ts'
-import { DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF } from '../infra/credentials.ts'
+import { DEFAULT_X_AUTH_TOKEN_REF, DEFAULT_X_CT0_REF, DEFAULT_X_NEWSLIQUID_TOKEN_REF } from '../infra/credentials.ts'
+import { normalizeNewsLiquidBaseUrl } from '../sources/x-newsliquid.ts'
 import { resolveRoleModel } from './role-models.ts'
 import { changedPaths, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -61,7 +62,9 @@ const telegramAccountsChanged = (before: SettingsValue, after: SettingsValue): b
 function xAccountFields(settings: SettingsValue): string {
   const config = settings.sources.x?.config
   return JSON.stringify([config?.cli || undefined, config?.proxyUrl || undefined, config?.authTokenRef ?? DEFAULT_X_AUTH_TOKEN_REF,
-    config?.ct0Ref ?? DEFAULT_X_CT0_REF, config?.replyMode ?? 'draft'])
+    config?.ct0Ref ?? DEFAULT_X_CT0_REF, config?.replyMode ?? 'draft', config?.readProvider ?? 'cookie',
+    config?.accountHandle || undefined, config?.newsliquidTokenRef ?? DEFAULT_X_NEWSLIQUID_TOKEN_REF,
+    normalizeNewsLiquidBaseUrl(typeof config?.newsliquidBaseUrl === 'string' ? config.newsliquidBaseUrl : undefined)])
 }
 
 /** Schema parser, settings merger, and non-panel origin guard for one settings block kind. */

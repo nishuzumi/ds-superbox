@@ -1,15 +1,19 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { registerHttp, type HttpHost } from '../src/app/http.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema, allowedSender } from '../src/policy.ts'
 import type { ChannelRef, OutboundMessage, Trigger } from '../src/core/index.ts'
 import type { Family, Key } from '../src/kv.ts'
 import type { SourceContext } from '../src/sources/host.ts'
-import { xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
-import { compileXSearchQuery, extractXCookies, pollX, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
+import { XCliError, xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
+import { xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
+import { compileXSearchQuery, extractXCookies, pollX, runnerFor, truncateXReply, XConfigSchema, xAccountKey, xDraftServices, xReplies, xTextLength } from '../src/sources/x.ts'
+import { xKind } from '../src/x-watch.ts'
+
+afterEach(() => vi.unstubAllGlobals())
 
 function fixture(raw: unknown = {}) {
   const values = new Map<string, unknown>()
@@ -246,4 +250,209 @@ it('creates pending drafts, filters them, sends edited text once, and discards w
     expect(await request('POST', 'api/x/drafts/draft%3A2/send')).toMatchObject({ status: 409 })
     expect(await request('GET', 'api/x/drafts?status=pending')).toEqual({ status: 200, body: [] })
   } finally { dispose() }
+})
+
+const newsToken = 'fixture-newsliquid-token'
+const newsUser = { userId: '11', screenName: 'NewsBot', verified: true }
+const newsPost = (id: string) => ({
+  id, text: `X post ${id}`, userScreenName: 'Alice', userIdStr: '12', conversationId: '1',
+  createdAt: `2026-12-0${id}T01:00:00Z`,
+})
+
+it('uses the NewsLiquid REST contract and normalizes aliases after decoding JSON', async () => {
+  const alternate = { idStr: '9007199254740993', fullText: `Echo: ${newsToken}`, createdAtISO: '2026-12-04T01:00:00Z',
+    author: { username: '@Writer', id: 18 }, conversationIdStr: '9007199254740992', replyToStatusId: '3' }
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: newsUser }))
+    .mockResolvedValueOnce(Response.json({ data: { id: 1, username: 'X', isBlueVerified: false } }))
+    .mockResolvedValueOnce(Response.json({ data: [newsPost('2')] }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ data: [alternate] }).replace(newsToken, '\\u0066' + newsToken.slice(1))))
+  vi.stubGlobal('fetch', fetchMock)
+  const resolve = vi.fn(async (_ref: string) => newsToken)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'ALT_TOKEN', newsliquidBaseUrl: 'https://news.example/api///' }, resolve)
+  await expect(client.userInfo('@NewsBot')).resolves.toEqual({ handle: 'NewsBot', userId: '11', isBlueVerified: true, maxReplyLength: 4000 })
+  await expect(client.verify()).resolves.toBeUndefined()
+  await expect(client.mentions('@NewsBot')).resolves.toEqual([{
+    id: '2', text: 'X post 2', createdAt: '2026-12-02T01:00:00Z', author: { username: 'Alice' }, authorId: '12', conversationId: '1',
+  }])
+  await expect(client.search('#router')).resolves.toEqual([{
+    id: '9007199254740993', text: 'Echo: [redacted]', createdAt: '2026-12-04T01:00:00Z', author: { username: 'Writer' },
+    authorId: '18', conversationId: '9007199254740992', inReplyToStatusId: '3',
+  }])
+  expect(fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(String(init!.body))])).toEqual([
+    ['https://news.example/api/open/twitter_user_info', { username: 'NewsBot' }],
+    ['https://news.example/api/open/twitter_user_info', { username: 'X' }],
+    ['https://news.example/api/open/twitter_search', { mentionUser: 'NewsBot', excludeRetweets: true, product: 'Latest', maxResults: 20 }],
+    ['https://news.example/api/open/twitter_search', { query: '#router', product: 'Latest', maxResults: 20 }],
+  ])
+  for (const [, init] of fetchMock.mock.calls) expect(init).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal),
+    headers: { Authorization: `Bearer ${newsToken}`, 'Content-Type': 'application/json' } })
+  expect(resolve.mock.calls).toEqual(Array.from({ length: 4 }, () => ['ALT_TOKEN']))
+})
+
+it('classifies NewsLiquid limits and authentication failures without exposing request or response secrets', async () => {
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => newsToken)
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(newsToken, { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ success: false, error: { code: 'rate_limited', message: newsToken } }))
+    .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ success: false, message: newsToken, data: newsUser }))
+    .mockResolvedValueOnce(new Response(newsToken, { status: 503 }))
+    .mockRejectedValueOnce(new Error(`network failure: ${newsToken}`))
+    .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('1'), id: 'bad id' }] }))
+    .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('1'), createdAt: 'yesterday' }] }))
+    .mockResolvedValueOnce(Response.json({ data: [{ ...newsPost('1'), userScreenName: 'bad handle' }] }))
+  vi.stubGlobal('fetch', fetchMock)
+  const failures = [
+    [() => client.search('test'), { rateLimited: true, message: 'NewsLiquid rate limit reached' }],
+    [() => client.mentions('NewsBot'), { rateLimited: true, message: 'NewsLiquid rate limit reached' }],
+    [() => client.verify(), { message: 'NewsLiquid rejected the API token' }],
+    [() => client.verify(), { message: 'NewsLiquid rejected the API token' }],
+    [() => client.verify(), { message: 'NewsLiquid returned an API error or invalid response' }],
+    [() => client.verify(), { message: 'NewsLiquid request failed' }],
+    [() => client.verify(), { message: 'NewsLiquid request failed' }],
+    ...Array.from({ length: 3 }, () => [() => client.search('test'), { message: 'NewsLiquid returned invalid X data' }] as const),
+  ] as const
+  for (const [run, expected] of failures) {
+    const error = await run().catch((error: unknown) => error)
+    expect(error).toBeInstanceOf(XCliError)
+    expect(error).toMatchObject(expected)
+    expect(String(error)).not.toContain(newsToken)
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(failures.length)
+  const missing = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => undefined)
+  await expect(missing.verify()).rejects.toMatchObject({ missingCredentials: true, message: expect.stringContaining('Set the NewsLiquid API token') })
+  const invalid = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => `${newsToken}\r\nInvalid: header`)
+  await expect(invalid.verify()).rejects.toThrow('Invalid NewsLiquid API token format')
+  expect(fetchMock).toHaveBeenCalledTimes(failures.length)
+})
+
+it('reads nested NewsLiquid parents, follows missing parents, and stops cycles before requesting a duplicate', async () => {
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: { ...newsPost('5'), replyStatus: { ...newsPost('4'), replyToStatusId: '3' }, quotedStatus: newsPost('7') } }))
+    .mockResolvedValueOnce(Response.json({ data: { ...newsPost('3'), replyStatus: { ...newsPost('2'), inReplyToStatusId: '5' } } }))
+  vi.stubGlobal('fetch', fetchMock)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => newsToken)
+  expect((await client.thread('5')).map(({ id, inReplyToStatusId }) => [id, inReplyToStatusId])).toEqual([
+    ['2', '5'], ['3', '2'], ['4', '3'], ['5', '4'],
+  ])
+  expect(fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(String(init!.body))])).toEqual([
+    ['https://ai.6551.io/open/twitter_tweet_by_id', { twId: '5' }],
+    ['https://ai.6551.io/open/twitter_tweet_by_id', { twId: '3' }],
+  ])
+})
+
+it('caps NewsLiquid parent lookups at three and returns partial context on an upstream failure', async () => {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+    const id = JSON.parse(String(init!.body)).twId as string
+    return Response.json({ data: { ...newsPost(id), inReplyToStatusId: String(Number(id) - 1) } })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => newsToken)
+  expect((await client.thread('6')).map(post => post.id)).toEqual(['3', '4', '5', '6'])
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+  fetchMock.mockClear()
+    .mockResolvedValueOnce(Response.json({ data: { ...newsPost('2'), inReplyToStatusId: '1' } }))
+    .mockRejectedValueOnce(new Error(newsToken))
+    .mockResolvedValueOnce(Response.json({ error: newsToken }, { status: 503 }))
+  expect((await client.thread('2')).map(post => post.id)).toEqual(['2'])
+  await expect(client.thread('2')).rejects.toThrow('NewsLiquid request failed')
+  const controller = new AbortController()
+  fetchMock.mockImplementationOnce(async () => {
+    controller.abort(new Error(newsToken))
+    return Response.json({ data: newsPost('2') })
+  })
+  await expect(client.thread('2', controller.signal)).rejects.toMatchObject({ name: 'AbortError', message: 'The operation was aborted' })
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+})
+
+it('polls NewsLiquid mentions and queries and reads thread context with an explicit handle and no Cookie CLI', async () => {
+  const { ctx, config, receive, triggers } = fixture({ readProvider: 'newsliquid', cli: '/nonexistent/twitter', accountHandle: '@NewsBot',
+    queries: [{ query: '#router' }] })
+  const resolve = vi.fn(async (ref: string) => ref === 'OPENNEWS_TOKEN' ? newsToken : undefined)
+  ctx.resolveCredential = resolve
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    const body = JSON.parse(String(init!.body))
+    if (String(url).endsWith('twitter_user_info')) return Response.json({ data: newsUser })
+    if (String(url).endsWith('twitter_tweet_by_id')) return Response.json({ data: newsPost('2') })
+    if (body.mentionUser === 'NewsBot') return Response.json({ data: [newsPost('2'), { ...newsPost('4'), userIdStr: '11' }] })
+    return Response.json({ data: [newsPost('3')] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  await pollX(ctx, config, runnerFor(ctx, config))
+  expect(ctx.state.get(xAccountKey)).toBeUndefined()
+  const cookieProfile = { refs: { authTokenRef: 'X_AUTH_TOKEN', ct0Ref: 'X_CT0' },
+    account: { handle: 'CookieBot', userId: '30', isBlueVerified: false, maxReplyLength: 280 as const, checkedAt: new Date().toISOString() } }
+  ctx.state.set(xAccountKey, cookieProfile)
+  await pollX(ctx, config, runnerFor(ctx, config))
+  expect(ctx.state.get(xAccountKey)).toBe(cookieProfile)
+  expect(receive.mock.calls.map(([trigger]) => trigger)).toMatchObject([
+    { id: 'x:2', addressed: 'mention', meta: { stream: 'mentions' } },
+    { id: 'x:3', meta: { stream: 'queries', query: '#router' } },
+  ])
+  const kind = xKind(() => ctx, () => xReplies(ctx, () => true))
+  const trigger = triggers.get('x:2')!
+  expect(await kind.threadContext!.read({} as never, trigger, 'thread', undefined, config)).toMatchObject({ messages: [{ id: '2', text: 'X post 2' }] })
+  expect(fetchMock.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+    'twitter_user_info', 'twitter_search', 'twitter_search', 'twitter_search', 'twitter_search', 'twitter_tweet_by_id',
+  ])
+  expect(resolve.mock.calls.flat()).toEqual(Array(6).fill('OPENNEWS_TOKEN'))
+})
+
+it('keeps NewsLiquid query-only reading available without a handle and checks idle tokens without HTTP', async () => {
+  const { ctx, config, receive } = fixture({ readProvider: 'newsliquid', cli: '/nonexistent/twitter', queries: [{ query: '#router' }] })
+  ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : undefined
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [newsPost('2')] }))
+  vi.stubGlobal('fetch', fetchMock)
+  const runner = runnerFor(ctx, config)
+  await pollX(ctx, config, runner)
+  expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'x:2', meta: { stream: 'queries', query: '#router' } }))
+  expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([{ query: '#router', product: 'Latest', maxResults: 20 }])
+  await expect(pollX(ctx, { ...config, queries: [] }, runner)).rejects.toMatchObject({
+    missingCredentials: true, message: 'Configure X cookies or set an X handle to monitor mentions with NewsLiquid',
+  })
+  const idle = { ...config, queries: [], mentions: false, accountHandle: 'NewsBot' }
+  await pollX(ctx, idle, runnerFor(ctx, idle))
+  ctx.resolveCredential = async () => undefined
+  await expect(pollX(ctx, idle, runnerFor(ctx, idle))).rejects.toMatchObject({ missingCredentials: true })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+it.each(['auto', 'draft'])('uses the Cookie CLI to send %s replies while reading with NewsLiquid', async replyMode => {
+  const dir = mkdtempSync(join(tmpdir(), 'newsliquid-cli-'))
+  const cli = join(dir, 'twitter')
+  const calls = join(dir, 'calls.log')
+  const { ctx, config, triggers } = fixture({ readProvider: 'newsliquid', cli, replyMode })
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ data: [newsPost('2')] }))
+  let cookieConfigured = true
+  ctx.resolveCredential = async ref => ref === 'OPENNEWS_TOKEN' ? newsToken : cookieConfigured ? `fixture-cookie-${ref}` : undefined
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    writeFileSync(cli, `#!${process.execPath}
+const [command, ...args] = process.argv.slice(2)
+require('node:fs').appendFileSync(${JSON.stringify(calls)}, [command, ...args].join(' ') + '\\n')
+if (process.env.TWITTER_AUTH_TOKEN !== 'fixture-cookie-X_AUTH_TOKEN' || process.env.TWITTER_CT0 !== 'fixture-cookie-X_CT0') process.exit(1)
+if (command === 'whoami') console.log(JSON.stringify({ ok: true, data: { user: { id: '21', screenName: 'CookieBot' } } }))
+else if (command === 'reply') console.log(JSON.stringify({ ok: true, data: { success: true, id: '99' } }))
+else process.exit(2)
+`, { mode: 0o700 })
+    await pollX(ctx, config, runnerFor(ctx, config))
+    await pollX(ctx, config, runnerFor(ctx, config))
+    expect(ctx.state.get(xAccountKey)?.account.handle).toBe('CookieBot')
+    expect(readFileSync(calls, 'utf8')).toBe('whoami --json\n')
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).mentionUser)).toEqual(['CookieBot', 'CookieBot'])
+    const replies = xReplies(ctx, () => true)
+    const message: OutboundMessage = { id: 'reply-1', channel: triggers.get('x:2')!.channel!, kind: 'reply', text: 'Hello' }
+    if (replyMode === 'draft') await replies.outbound(message)
+    const send = () => replyMode === 'draft' ? replies.send(message.id) : replies.outbound(message)
+    cookieConfigured = false
+    await expect(send()).rejects.toMatchObject({ status: 409, message: 'Configure X cookies (auth_token & ct0) to send replies' })
+    cookieConfigured = true
+    const result = await send()
+    if (replyMode === 'draft') expect(result).toMatchObject({ status: 'sent', sentUrl: 'https://x.com/i/status/99' })
+    else expect(result).toBe('sent')
+    expect(readFileSync(calls, 'utf8')).toBe('whoami --json\nreply --json -- 2 Hello\n')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

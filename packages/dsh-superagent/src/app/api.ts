@@ -98,11 +98,18 @@ export interface TelegramCredentialView {
 
 export type GithubCredentialView = TelegramCredentialView
 
+export interface XNewsLiquidCredentialView extends TelegramCredentialView {
+  baseUrl: string
+  verifiedAt?: string
+}
+
 export interface XCredentialView {
   configured: boolean
   authToken: TelegramCredentialView
   ct0: TelegramCredentialView
   account?: XAccountProfile
+  readProvider: 'cookie' | 'newsliquid'
+  newsliquid: XNewsLiquidCredentialView
 }
 
 export interface GithubRepositoryOption {
@@ -221,6 +228,9 @@ export interface Api {
   'PUT credentials/x': { body: { authToken: string; ct0: string } | { rawCookie: string }; response: XCredentialView }
   'POST credentials/x/verify': { response: XCredentialView }
   'DELETE credentials/x': { response: XCredentialView }
+  'PUT credentials/x/newsliquid': { body: { token: string }; response: XCredentialView }
+  'POST credentials/x/newsliquid/verify': { response: XCredentialView }
+  'DELETE credentials/x/newsliquid': { response: XCredentialView }
   'GET credentials/telegram': { response: TelegramCredentialView }
   'PUT credentials/telegram': { body: { token: string }; response: TelegramCredentialView }
   'DELETE credentials/telegram': { response: TelegramCredentialView }
