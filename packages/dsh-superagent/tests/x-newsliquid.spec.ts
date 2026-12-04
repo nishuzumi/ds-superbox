@@ -88,3 +88,31 @@ it('fetches the conversation root tweet when a deep reply chain exceeds the 4-ho
   expect(shortTweets.map(t => t.id)).toEqual(['200', '201'])
   expect(fetchMock).toHaveBeenCalledTimes(2)
 })
+
+it('falls back to the conversation root tweet when hop-0 lookup fails without duplicating failed root lookups', async () => {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+    const { twId } = JSON.parse(String(init?.body)) as { twId: string }
+    if (twId === '300') {
+      return Response.json({ data: { idStr: '300', text: 'Original root post', userScreenName: 'root_user', createdAt: '2026-12-01T01:00:00Z', conversationIdStr: '300' } })
+    }
+    return Response.json({ error: 'bad request' }, { status: 400 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = xNewsLiquidClient({ newsliquidTokenRef: 'OPENNEWS_TOKEN' }, async () => token)
+
+  // Hop 0 fails on reply 305, but root 300 succeeds -> returns [300]
+  const tweets = await client.thread('305', undefined, '300')
+  expect(tweets.map(t => t.id)).toEqual(['300'])
+  expect(tweets[0]?.text).toBe('Original root post')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+
+  // Standalone post where id === rootId fails -> does not retry the same ID twice
+  fetchMock.mockClear()
+  await expect(client.thread('400', undefined, '400')).rejects.toThrow()
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+
+  // Both hop 0 and distinct root fail -> throws the original hop-0 error
+  fetchMock.mockClear()
+  await expect(client.thread('405', undefined, '400')).rejects.toThrow()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})

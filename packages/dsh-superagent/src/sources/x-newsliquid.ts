@@ -230,6 +230,8 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve, onRequestLog
       if (!ID.test(id)) throw new XCliError(false, false, 'Invalid X post ID for NewsLiquid')
       const visited = new Map<string, XThreadTweet>()
       let next: string | undefined = id
+      let firstError: unknown
+      let failedId: string | undefined
       for (let hop = 0; hop <= 3 && next && !visited.has(next); hop++) {
         try {
           const tweetId: string = next
@@ -249,12 +251,14 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve, onRequestLog
             if (tweet.id !== next) break
           }
         } catch (error) {
-          if (signal?.aborted || !visited.size) throw error
+          if (signal?.aborted) throw error
+          failedId = next
+          if (!visited.size) firstError = error
           break
         }
       }
       const root = rootId && ID.test(rootId) ? rootId : undefined
-      if (root && next && !visited.has(next) && !visited.has(root) && !signal?.aborted) {
+      if (root && next && root !== failedId && !visited.has(next) && !visited.has(root) && !signal?.aborted) {
         try {
           const rootTweet = await request('thread', 'twitter_tweet_by_id', { twId: root }, (data, token) => {
             const parsed = parseTweet(data, token, true)
@@ -266,6 +270,7 @@ export function xNewsLiquidClient(config: Config, resolve: Resolve, onRequestLog
           if (signal?.aborted) throw error
         }
       }
+      if (!visited.size) throw firstError ?? invalidData()
       const ordered = [...visited.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
       await hydrateThreadHandles(ordered, signal)
       return ordered
