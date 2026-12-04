@@ -8,7 +8,7 @@ import { Button, DisclosureRow, Dot, Icon, InfoTip, Input, Modal, Pill, Segmente
 import { SaveBar } from './draft.tsx'
 import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData, type VmOpenIntent } from './provider.tsx'
-import { setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
+import { settingsRoute, setupPage, sourceRoute, type Route, type SourceTab } from './route.ts'
 import { ConfigHistory, Fields, RowsField, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, errorText, healthText, isLocalizedPollError, localized, pollErrorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, Section, SetupMessage, StatusHead, When } from './widgets.tsx'
@@ -949,8 +949,19 @@ function XMentionHandles({ spec, config, saved, credentials, repositories, onCha
   </div>
 }
 
+/** Whether X's saved Policy admits anything: a listed sender, or an unlisted-sender admission cell set to other than `ignore`.
+ * Listed-sender cells cannot admit anyone while the list is empty. */
+function xPolicyAdmits(part: unknown): boolean {
+  if (!part || typeof part !== 'object') return false
+  if ('allowed' in part && Array.isArray(part.allowed) && part.allowed.length > 0) return true
+  const table = 'admission' in part && part.admission && typeof part.admission === 'object' ? Object.values(part.admission) : []
+  return table.some(row => row && typeof row === 'object'
+    && (['unlistedAddressed', 'unlistedUnaddressed'] as const).some(cell => cell in row && (row as Record<string, unknown>)[cell] !== 'ignore'
+      && (row as Record<string, unknown>)[cell] !== undefined))
+}
+
 function SourceCard({ source, xCredentials, onSaved }: { source: SourceView; xCredentials?: XCredentialView | undefined; onSaved?: () => Promise<void> }) {
-  const { t, call, notify, restart, openVm } = usePanel()
+  const { t, call, notify, restart, openVm, navigate } = usePanel()
   const { running, reload: reloadPanel } = usePanelData()
   const { settings, reload } = useSettings()
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -1158,6 +1169,11 @@ function SourceCard({ source, xCredentials, onSaved }: { source: SourceView; xCr
         {source.installed && <Switch checked={value.enabled} onChange={enabled => draft.edit({ ...value, enabled })}
           label={t('sourceEnable', { name: localized(t, source.title) })} />}
       </div>
+      {isX && value.enabled && !xPolicyAdmits(settings.blocks.policy.value.sources['x'])
+        && <p className="dt-mention-note dt-source-policy-note" data-tone="warning" data-x-policy-empty="">
+          <span>{t('xPolicyEmptyNote')}</span>
+          <button type="button" className="dt-textlink" onClick={() => navigate(settingsRoute('eval'))}>{t('xPolicyEmptyLink')}</button>
+        </p>}
       {!source.installed && <Hint>{t('sourceNotInstalledHint')}</Hint>}
       {credentialKind && <CredentialTokenField
         kind={credentialKind}
@@ -1441,9 +1457,23 @@ function PollActivity({ runs }: { runs: PollRun[] }) {
   </Section>
 }
 
-function RecentTriggers({ items }: { items: RecentTrigger[] }) {
-  const { t } = usePanel()
+const DECISION_TONES: Record<NonNullable<RecentTrigger['decision']>['kind'], TagTone> = {
+  accept: 'success', stop: 'neutral', ignore: 'quiet', unavailable: 'warning' }
+
+function RecentTriggers({ items, onRequeued }: { items: RecentTrigger[]; onRequeued?: (() => Promise<unknown>) | undefined }) {
+  const { t, call, notify } = usePanel()
   const [open, setOpen] = useState(false)
+  const [busyId, setBusyId] = useState<string>()
+  const requeue = async (id: string) => {
+    if (busyId) return
+    setBusyId(id)
+    try {
+      const { queued } = await call('POST triggers/:id/requeue', { id })
+      notify(t(queued ? 'sourceRecentRequeued' : 'requeueAlready'))
+      if (queued) await onRequeued?.()
+    } catch (failure) { notify(errorText(failure)) }
+    finally { setBusyId(undefined) }
+  }
   return <DisclosureRow icon={<Icon name="inbox" />} title={<>{t('sourceRecentTitle')} <span className="dt-count">{items.length}</span></>}
     open={open} onToggle={() => setOpen(!open)}>
     <div className="dt-disclosure-body">
@@ -1452,11 +1482,18 @@ function RecentTriggers({ items }: { items: RecentTrigger[] }) {
         const stream = item.stream && (item.stream === 'queries' && item.query ? t('sourceRecentQuery', { query: item.query })
           : item.stream === 'mentions' && item.mentionHandle ? t('sourceRecentMention', { handle: item.mentionHandle.replace(/^@/, '') })
           : streamKind(t, item.stream))
+        const { decision } = item
         return <li key={item.id} className="dt-row" data-recent-trigger={item.id}><Dot state="done" /><div className="dt-row-main">
           <div className="dt-row-title">{actorName(t, item.actor)}{t('labelSeparator')}{readableMarkers(t, item.preview) || t('empty')}</div>
           <div className="dt-row-meta">
-            {stream && <Tag tone="neutral">{stream}</Tag>}<When at={item.at} />
+            {stream && <Tag tone="neutral">{stream}</Tag>}
+            {decision && <span data-recent-decision={decision.kind}><Tag tone={DECISION_TONES[decision.kind]}>
+              {valueLabel(t, 'decision', decision.kind)}{decision.reason ? `${t('labelSeparator')}${reasonLabel(t, decision.reason)}` : ''}</Tag></span>}
+            <When at={item.at} />
             {href && <a className="dt-inline-link" href={href} target="_blank" rel="noopener noreferrer">{t('sourceRecentOpen')}</a>}
+            {(decision?.kind === 'ignore' || decision?.kind === 'unavailable') && <button type="button" className="dt-textlink"
+              data-recent-requeue={item.id} disabled={busyId !== undefined} aria-busy={busyId === item.id}
+              onClick={() => { void requeue(item.id) }}>{t('requeue')}</button>}
           </div>
         </div></li>
       })}</ul>
@@ -1606,7 +1643,7 @@ function RequestLogs({ logs }: { logs: RequestLog[] }) {
 
 /** Detail › Activity & diagnostics: every part's health, recent requests (or polls) and accepted Triggers, filtered Triggers, unsent
  * replies, and this Source's settings history. */
-function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | undefined }) {
+function SourceRuntime({ id, status, onSaved }: { id: string; status: SourceStatusRow | undefined; onSaved: () => Promise<void> }) {
   const { t } = usePanel()
   // X (and any Source logging its requests) shows the request log in place of the poll list; the two would repeat each other.
   const requests = status?.requests ?? []
@@ -1621,7 +1658,7 @@ function SourceRuntime({ id, status }: { id: string; status: SourceStatusRow | u
     </ul>}
     {logged ? requests.length > 0 && <RequestLogs logs={requests} />
       : status && status.activity.length > 0 && <PollActivity runs={status.activity} />}
-    {status && status.recent.length > 0 && <RecentTriggers items={status.recent} />}
+    {status && status.recent.length > 0 && <RecentTriggers items={status.recent} onRequeued={onSaved} />}
     {status && status.filtered.length > 0 && <FilteredTriggers items={status.filtered} />}
     {status && status.dropped.length > 0 && <DroppedReplies items={status.dropped} />}
     {status && !traced && !status.recent.length && !status.filtered.length && !status.dropped.length
@@ -1660,7 +1697,7 @@ function SourceDetail({ source, status, tab, onSaved }: {
         <h3 className="dt-x-pending-title">{t('xDrafts.pendingTitle')}</h3>
         <XDraftList filter={{ status: 'pending' }} empty={t('xDrafts.pendingEmpty')} />
       </section>}</div>
-    {tab === 'runtime' && <SourceRuntime id={source.id} status={status} />}
+    {tab === 'runtime' && <SourceRuntime id={source.id} status={status} onSaved={onSaved} />}
   </div>
 }
 

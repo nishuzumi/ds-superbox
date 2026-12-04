@@ -688,3 +688,55 @@ it('caps X mention handles at sixteen and explains an empty list from the legacy
   expect(box().querySelector('[data-x-mention-count]')?.textContent).toBe(zh['xMention.cookieBadge'])
   expect(box().querySelector('[data-x-mention-fallback="cookie"]')?.textContent).toBe('留空时自动沿用 Cookie 登录账号 @agent 查询提及。')
 })
+
+it('labels each recent Trigger with its Eval decision and sends an ignored one to Eval again', async () => {
+  server.sourceRecent = { feishu: [
+    { id: 'b1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please', decision: { kind: 'ignore', reason: 'not_a_member' } },
+    { id: 'b2', at: '2026-09-23T00:00:00Z', actor: actor('x', 'bob'), preview: 'fix', decision: { kind: 'accept' } },
+    { id: 'b3', at: '2026-09-22T23:59:00Z', actor: actor('x', 'carol'), preview: 'hey' }] }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('feishu')
+  await runtimeTab()
+  const runtime = document.querySelector('[data-source-runtime="feishu"]')!
+  await click([...runtime.querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes(zh.sourceRecentTitle))!)
+  const row = (id: string) => runtime.querySelector(`[data-recent-trigger="${id}"]`)!
+  expect(row('b1').querySelector('[data-recent-decision="ignore"]')?.textContent)
+    .toBe(`${zh['decision.ignore']}${zh.labelSeparator}${zh['reason.not_a_member']}`)
+  expect(row('b2').querySelector('[data-recent-decision="accept"]')?.textContent).toBe(zh['decision.accept'])
+  expect(row('b2').querySelector('[data-recent-requeue]')).toBeNull()
+  expect(row('b3').querySelector('[data-recent-decision]')).toBeNull()
+  // The host re-evaluates it; the next status read shows the accepted outcome.
+  server.sourceRecent = { feishu: [{ id: 'b1', at: '2026-09-23T00:01:00Z', actor: actor('x', 'alice'), preview: 'please', decision: { kind: 'accept' } }] }
+  await click(row('b1').querySelector<HTMLElement>('[data-recent-requeue]')!)
+  expect(server.queued.has('b1')).toBe(true)
+  expect(document.querySelector('.dt-toast')?.textContent).toContain(zh.sourceRecentRequeued)
+  expect(row('b1').querySelector('[data-recent-decision="accept"]')).not.toBeNull()
+  expect(row('b1').querySelector('[data-recent-requeue]')).toBeNull()
+})
+
+it('warns on an enabled X Source whose Policy admits nobody, until a sender is listed or a cell admits', async () => {
+  installX()
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, x: { enabled: true, config: { mentions: true } } } }
+  await mount()
+  await click(zh['tab.source'])
+  await openSource('x')
+  const note = () => document.querySelector('[data-x-policy-empty]')
+  expect(note()?.textContent).toContain(zh.xPolicyEmptyNote)
+  await click(note()!.querySelector<HTMLElement>('button')!)
+  expect(document.querySelector('.dt-settings-link[aria-current="page"]')?.textContent).toBe(zh['term.eval'])
+
+  type Part = { allowed: { id: string }[]; admission: Record<string, { unlistedAddressed?: 'explicit' }> }
+  for (const part of [{ allowed: [{ id: 'alice' }], admission: {} }, { allowed: [], admission: { mention: { unlistedAddressed: 'explicit' } } }] satisfies Part[] as Part[]) {
+    server.settings.policy = { ...server.settings.policy, sources: { ...server.settings.policy.sources, x: part } }
+    at({ page: 'source', id: 'x' })
+    await remount()
+    expect(document.querySelector('[data-source-detail="x"]')).not.toBeNull()
+    expect(note()).toBeNull()
+  }
+  server.settings.policy = { ...server.settings.policy, sources: { ...server.settings.policy.sources,
+    x: { allowed: [], admission: { mention: { listedUnaddressed: 'inferred', unlistedAddressed: 'ignore' } } } } }
+  at({ page: 'source', id: 'x' })
+  await remount()
+  expect(note()).not.toBeNull()
+})

@@ -576,6 +576,8 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-mention-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: 8px; min-width: 0; }
 .dt-mention-note { margin: 0; padding: 6px 10px; border-radius: 6px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); overflow-wrap: anywhere; }
 .dt-mention-note[data-tone='warning'] { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent); }
+.dt-source-policy-note { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.dt-source-policy-note > .dt-textlink { flex: none; white-space: nowrap; }
 .dt-mention-foot { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); overflow-wrap: anywhere; }
 .dt-modal.dt-x-login-modal { width: min(560px, 100%); }
 .dt-modal-root:has(.dt-x-login-modal) { align-items: flex-start; padding-top: clamp(32px, 10vh, 96px); }
