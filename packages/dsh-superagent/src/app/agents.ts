@@ -103,7 +103,10 @@ export class AgentRegistry {
   }
 
   /** Collects known canonical GitHub repositories (`owner/repo`) across deployment, settings, VMs, tickets, and stored memories. */
-  knownRepositories(): string[] {
+  knownRepositories(
+    settings = this.host.store.settings(),
+    allTickets: readonly Ticket[] = this.host.store.tickets.list(),
+  ): string[] {
     const byLower = new Map<string, string>()
     const add = (raw: unknown, authoritative = false) => {
       const trimmed = typeof raw === 'string' ? raw.trim() : ''
@@ -113,7 +116,6 @@ export class AgentRegistry {
     }
 
     for (const repo of this.host.repositories?.() ?? []) add(repo, true)
-    const settings = this.host.store.settings()
     const ghCfg = (settings.sources.github?.config ?? {}) as Record<string, unknown>
     add(ghCfg.repository)
     if (Array.isArray(ghCfg.repositories)) {
@@ -122,7 +124,7 @@ export class AgentRegistry {
     for (const env of settings.executor.environments ?? []) {
       if (env.github?.repository) add(env.github.repository)
     }
-    for (const ticket of this.host.store.tickets.list()) {
+    for (const ticket of allTickets) {
       if (ticket.execution?.repository && GITHUB_REPO_SLUG.test(ticket.execution.repository)) {
         add(ticket.execution.repository)
       }
@@ -139,8 +141,11 @@ export class AgentRegistry {
   }
 
   /** Resolves the canonical repository (`owner/repo` or `'default'`) a ticket belongs to. */
-  ticketRepository(ticket: Ticket): string {
-    const known = this.knownRepositories()
+  ticketRepository(
+    ticket: Ticket,
+    cached?: { known?: readonly string[]; environments?: ReturnType<AgentRegistryHost['store']['settings']>['executor']['environments'] },
+  ): string {
+    const known = cached?.known ?? this.knownRepositories()
     const canonicalize = (candidate: string | undefined): string | undefined => {
       const trimmed = candidate?.trim()
       if (!trimmed) return undefined
@@ -153,7 +158,8 @@ export class AgentRegistry {
     }
 
     if (ticket.execution?.environment) {
-      const env = (this.host.store.settings().executor.environments ?? []).find(e => e.id === ticket.execution!.environment)
+      const environments = cached?.environments ?? this.host.store.settings().executor.environments ?? []
+      const env = environments.find(e => e.id === ticket.execution!.environment)
       if (env) {
         const fromEnv = canonicalize(env.github?.repository ?? canonicalRepoOf(env))
         if (fromEnv) return fromEnv
@@ -353,13 +359,18 @@ export class AgentRegistry {
 
   /** Lists all static Agent identities (`orchestrator`, derived `worker:<repo>`, and built-in/custom `role:<id>`). */
   listIdentities(): AgentIdentityView[] {
+    const settings = this.host.store.settings()
+    const environments = settings.executor.environments ?? []
+    const allTickets = this.host.store.tickets.list()
     const openTickets = this.host.store.tickets.open()
     const activeEvals = this.host.store.threads.active().length
+    const repos = this.knownRepositories(settings, allTickets)
+    const repoCtx = { known: repos, environments }
     const workerActiveCounts = new Map<string, number>()
     const roleActiveCounts = new Map<string, number>()
 
     for (const tk of openTickets) {
-      const repo = this.ticketRepository(tk)
+      const repo = this.ticketRepository(tk, repoCtx)
       const wid = `worker:${repo}`
       workerActiveCounts.set(wid, (workerActiveCounts.get(wid) ?? 0) + 1)
       const dState = this.host.store.get(KV.dispatch.ticket(tk.id))
@@ -388,12 +399,10 @@ export class AgentRegistry {
     )
 
     // 2. Repository Workers
-    const repos = this.knownRepositories()
     const defaultHasMemory = this.host.memory.readAgentMemory('worker:default').entries.length > 0 ||
       this.host.memory.listTopics('worker:default').length > 0 || this.host.memory.readObservations('worker:default').length > 0
-    const hasDefaultTicket = this.host.store.tickets.list().some(tk => this.ticketRepository(tk) === 'default')
     const workerRepos = [...repos]
-    if (workerRepos.length === 0 || defaultHasMemory || hasDefaultTicket) {
+    if (workerRepos.length === 0 || defaultHasMemory || allTickets.some(tk => this.ticketRepository(tk, repoCtx) === 'default')) {
       workerRepos.push('default')
     }
     for (const repo of workerRepos) {

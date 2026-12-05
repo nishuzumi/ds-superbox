@@ -478,6 +478,7 @@ function classifyTicketForBoard(runtime: HttpHost, view: Snapshot, ticket: Ticke
 function indexTicketsByLocalThread(runtime: HttpHost, allTickets: readonly Ticket[]): Map<string, Ticket[]> {
   const byThread = new Map<string, Ticket[]>()
   const add = (threadId: string, ticket: Ticket) => {
+    if (!threadId) return
     const list = byThread.get(threadId)
     if (list) {
       if (!list.includes(ticket)) list.push(ticket)
@@ -487,22 +488,17 @@ function indexTicketsByLocalThread(runtime: HttpHost, allTickets: readonly Ticke
   }
   for (const item of allTickets) {
     if (item.deleted) continue
-    let matchedLocal = false
     for (const channel of item.channels) {
       if (channel.source !== LOCAL) continue
-      const raw = channel.thread || channel.address.thread
-      if (!raw) continue
-      const id = raw.startsWith(`${LOCAL}:`) ? raw.slice(LOCAL.length + 1) : raw
-      if (id) {
-        add(id, item)
-        matchedLocal = true
+      if (channel.thread) {
+        add(channel.thread, item)
+        if (channel.thread.startsWith(`${LOCAL}:`)) add(channel.thread.slice(LOCAL.length + 1), item)
       }
+      if (channel.address.thread) add(channel.address.thread, item)
     }
-    if (!matchedLocal) {
-      const origin = runtime.store.triggers?.get?.(item.origin.triggerId)
-      for (const ref of origin?.threads ?? []) {
-        if (ref.source === LOCAL && ref.id) add(ref.id, item)
-      }
+    const origin = runtime.store.triggers?.get?.(item.origin.triggerId)
+    for (const ref of origin?.threads ?? []) {
+      if (ref.source === LOCAL && ref.id) add(ref.id, item)
     }
   }
   return byThread
