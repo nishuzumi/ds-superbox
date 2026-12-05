@@ -17,6 +17,7 @@
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import type { AssistantStreamRecord } from '@deepseek-ai/dsh-llm'
 
 /** Every variable a ticket may carry (EXECUTOR_VARIABLES and the Sources' environment variables); tests keep the two in step. */
 export const TICKET_VARIABLE_KEYS = [
@@ -86,7 +87,7 @@ export function registerTicketShellEnv(shellEnv: ShellEnv, resolve: (call: Shell
  * read the events' own times and the step's usage, which dsh-acp's updates do not carry (11-17, 11-18).
  */
 export const EVENT_NOTIFICATION = '_dsh_superagent/event'
-export const MIRRORED_EVENTS = ['step/start', 'assistant/message', 'tool/call', 'tool/result', 'step/end'] as const
+export const MIRRORED_EVENTS = ['step/start', 'assistant/message', 'assistant/attempt', 'tool/call', 'tool/result', 'step/end', 'request/context', 'compaction/start'] as const
 export type MirroredEvent = { type: typeof MIRRORED_EVENTS[number]; data: Record<string, unknown> }
 /** The most characters of one text a notification carries (a tool's output, a message's text). */
 export const TEXT_CAP = 200_000
@@ -97,11 +98,20 @@ export function mirroredEvent(event: { type?: unknown; data?: any }): MirroredEv
   const data = event?.data
   switch (event?.type) {
     case 'step/start': case 'step/end': return { type: event.type, data: {} }
+    case 'compaction/start': return { type: event.type, data: {} }
+    case 'request/context': return { type: event.type, data: { provider: data?.provider, model: data?.model, contextWindow: data?.contextWindow } }
+    case 'assistant/attempt': {
+      const record = (data?.stream as readonly AssistantStreamRecord[] | undefined)
+        ?.findLast(item => item.type === 'chunk' && item.chunk.type === 'usage')
+      return record?.type === 'chunk' && record.chunk.type === 'usage' ? { type: event.type, data: { usage: record.chunk.usage } } : undefined
+    }
     case 'assistant/message': {
       const content = ((data?.message?.content ?? []) as any[]).flatMap((block): object[] =>
         block?.type === 'reasoning' || block?.type === 'text' ? [{ type: block.type, text: cap(block.text) }]
           : block?.type === 'tool-call' ? [{ type: 'tool-call', id: String(block.id ?? ''), name: String(block.name ?? 'tool'), arguments: args(block.arguments) }] : [])
-      return { type: 'assistant/message', data: { content, ...data?.usage ? { usage: data.usage } : {} } }
+      const source = data?.message?.source
+      return { type: 'assistant/message', data: { content, ...data?.usage ? { usage: data.usage } : {},
+        ...source?.kind === 'model' ? { provider: source.provider, model: source.model } : {} } }
     }
     case 'tool/call': return { type: 'tool/call', data: { callId: String(data?.callId ?? ''), name: String(data?.name ?? 'tool'), arguments: args(data?.arguments) } }
     case 'tool/result': {

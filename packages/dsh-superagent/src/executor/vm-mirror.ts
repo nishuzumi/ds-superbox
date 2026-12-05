@@ -10,11 +10,17 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, type SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '../app/delivery.ts'
 import type { Ticket } from '../core/index.ts'
 import { parseGithubThreadId } from '../sources/github-trigger.ts'
 
+declare module '@deepseek-ai/dsh-session' {
+  interface PluginRecordMap {
+    'plugin:superagent/request-context': { provider: string; model: string; contextWindow?: number }
+    'plugin:superagent/compaction-start': Record<string, never>
+  }
+}
 export const VM_VIEW_PRESET = 'dsh-superagent-vm-view'
 export const mirrorId = (envId: string, sessionId: string): string => `vm-${envId}-${sessionId}`
 export const truncateMirrorTitle = (text: string, max = 80): string => Array.from(text).slice(0, max).join('')
@@ -66,12 +72,21 @@ export function vmEvent(type: unknown, data: any): { type: string; data: any } |
   const d = data && typeof data === 'object' ? data : {}
   switch (type) {
     case 'step/start': case 'step/end': return { type, data: {} }
+    case 'compaction/start': return { type, data: {} }
+    case 'request/context': return str(d.provider) && str(d.model) ? { type, data: {
+      provider: str(d.provider), model: str(d.model), ...count(d.contextWindow) ? { contextWindow: d.contextWindow } : {},
+    } } : undefined
+    case 'assistant/attempt': {
+      const usage = stepUsage(d.usage)
+      return usage ? { type, data: { usage } } : undefined
+    }
     case 'assistant/message': {
       const content = (Array.isArray(d.content) ? d.content : []).flatMap((block: any) =>
         (block?.type === 'reasoning' || block?.type === 'text') && typeof block.text === 'string' && block.text ? [{ type: block.type, text: str(block.text) }]
           : block?.type === 'tool-call' && str(block.id) ? [{ type: 'tool-call', id: str(block.id), name: str(block.name, 'tool'), arguments: str(block.arguments, '{}') }] : [])
       const usage = stepUsage(d.usage)
-      return { type, data: { content, ...usage ? { usage } : {} } }
+      const source = str(d.provider) && str(d.model) ? { kind: 'model', provider: str(d.provider), model: str(d.model) } : undefined
+      return { type, data: { content, usage, source } }
     }
     case 'tool/call': return str(d.callId) ? { type, data: { callId: str(d.callId), name: str(d.name, 'tool'), arguments: str(d.arguments, '{}') } } : undefined
     case 'tool/result': return str(d.callId) ? { type, data: { callId: str(d.callId), text: str(d.text), isError: d.isError === true } } : undefined
@@ -315,6 +330,15 @@ export class VmMirror {
     if (!event) return
     this.serial(id, async () => {
       const agent = await this.agent(envId, sessionId, id)
+      // These metadata records must not open a synthetic turn or change the model-visible mirror history.
+      if (event.type === 'request/context') {
+        appendPluginRecord(agent.session, 'plugin:superagent/request-context', event.data)
+        return
+      }
+      if (event.type === 'compaction/start') {
+        appendPluginRecord(agent.session, 'plugin:superagent/compaction-start', {})
+        return
+      }
       const open = this.open.get(id) ?? this.selfTurn(agent, id, envId)
       this.emitStatus(id, true, 2000)
       if (open.self) this.rearm(envId, sessionId)
@@ -327,10 +351,14 @@ export class VmMirror {
           if (open.stepOpen && !live.output) return
           if (open.stepOpen) this.endLiveStep(agent, id, open, live)
           step(); return
+        case 'assistant/attempt':
+          step(); live.output = true
+          this.append(agent, id, 'assistant/attempt', { ...at(), stream: [{ type: 'chunk', time: Date.now(), chunk: { type: 'usage', usage: event.data.usage } }] })
+          return
         case 'assistant/message':
           step(); live.output = true
           // `stream` is DSH's settlement field: no model call ran here, so no stream; the usage is the VM's step's.
-          if (event.data.content.length) this.append(agent, id, 'assistant/message', { ...at(), message: { role: 'assistant', id: randomUUID(), source: open.source,
+          if (event.data.content.length || event.data.usage) this.append(agent, id, 'assistant/message', { ...at(), message: { role: 'assistant', id: randomUUID(), source: event.data.source ?? open.source,
             content: event.data.content }, ...event.data.usage ? { usage: event.data.usage } : {}, stream: [] }, {})
           return
         case 'tool/call':

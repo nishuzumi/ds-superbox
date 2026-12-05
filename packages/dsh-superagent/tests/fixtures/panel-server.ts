@@ -681,6 +681,10 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => page(server.tickets[query.state === 'ended' ? 'ended'
     : 'open']) },
   'GET tickets/:id': { answer: ({ params }) => server.ticketDetails[params.id] ?? refuse(404, 'Ticket not found') },
+  'GET tickets/:id/timeline': { answer: ({ params }) => ticketOf(params.id) ? {
+    ticketId: params.id, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 0,
+    totalCompactions: 0, totalTurns: 0, totalToolCalls: 0, teamRoleCount: 0, sessionCount: 0, phases: [], events: [], roles: [],
+  } : refuse(404, 'Ticket not found') },
   'POST tickets/:id/retry': { answer: ({ params }) => {
     const ticket = ticketOf(params.id)
     if (!ticket) return refuse(404, 'Ticket not found')

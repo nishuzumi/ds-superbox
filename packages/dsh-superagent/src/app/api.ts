@@ -14,6 +14,7 @@ import type { SettingsView } from './views/settings.ts'
 import type { SourceStatusView } from './views/sources.ts'
 import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } from './views/threads.ts'
 import type { TicketListView } from './views/tickets.ts'
+import type { TicketTimelineView } from './views/timeline.ts'
 import type { CredentialSource } from '../infra/credentials.ts'
 import type { XAccountProfile, XDraft, XProviders } from '../sources/x.ts'
 export type { XAccountProfile, XDraft } from '../sources/x.ts'
@@ -22,6 +23,7 @@ import type { GithubWebhookMode, RepoVmPolicy } from '../deployment.ts'
 export type { RepoVmPolicy, RepoVmMode } from '../deployment.ts'
 export type { VmTemplateSummary } from './vm-host.ts'
 export type { TicketVmEphemeralView } from './views/records.ts'
+export type { TicketTimelineEvent, TicketTimelineView } from './views/timeline.ts'
 import type { TemplateBuildSession, TemplateCommandRun, TemplateRecord, TemplateSessionMessage } from './template-sessions.ts'
 import type { AgentIdentityKind, AgentIdentityView, CreateRoleInput, UpdateRolePatch } from './agents.ts'
 import type { MemoryObservation } from './memory.ts'
@@ -257,6 +259,7 @@ export interface Api {
   'POST decisions/:id/dismiss': { response: { dismissed: true } }
   'GET tickets': { query?: Paged & { state?: TicketFilter }; response: TicketListView }
   'GET tickets/:id': { response: TicketPageView }
+  'GET tickets/:id/timeline': { response: TicketTimelineView }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }
   'POST tickets/:id/accept': { body: { by?: string }; response: { accepted: true; by: string; at: string } }

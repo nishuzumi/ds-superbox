@@ -51,6 +51,7 @@ import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
+import { readTimelineSession, ticketTimeline } from './views/timeline.ts'
 import type { TemplateSessions } from './template-sessions.ts'
 
 const CreateAgentBody = z.object({
@@ -1167,6 +1168,11 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
       return ticketList(views(runtime), state, offset, limit)
     },
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
+    'GET tickets/:id/timeline': ({ params }) => {
+      const found = store.tickets.get(params.id)
+      if (!found) throw new RouteError(404, 'Ticket not found')
+      return ticketTimeline(store, found, runtime.masterId, id => readTimelineSession(ctx, id))
+    },
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },
     // A person accepts a ticket that waits for acceptance, ending it as completed.
