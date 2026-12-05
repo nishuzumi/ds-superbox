@@ -422,26 +422,27 @@ export { xTextLength }
 
 type XReplyAccount = Pick<XAccountProfile, 'handle' | 'isBlueVerified' | 'maxReplyLength'>
 
+function xReplyLimit(account: XReplyAccount | undefined, fallbackLabel: string) {
+  const max = account?.maxReplyLength ?? 280
+  const label = account ? `@${account.handle} (${account.isBlueVerified ? 'Premium' : 'standard'})` : fallbackLabel
+  return { max, chinese: Math.floor(max / 2), label }
+}
+
 export function checkXReplyLength(input: string, account?: XReplyAccount): void {
   const text = input.trim()
   if (!text) throw new XDraftError(400, 'X reply text is empty')
-  const maxLength = account?.maxReplyLength ?? 280
+  const { max, chinese, label } = xReplyLimit(account, 'active X account (standard)')
   const length = xTextLength(text)
-  if (length <= maxLength) return
-  const label = account ? `@${account.handle} (${account.isBlueVerified ? 'Premium' : 'standard'})` : 'active X account (standard)'
+  if (length <= max) return
   throw new XDraftError(
     400,
-    `X reply is ${length} weighted characters; maximum is ${maxLength} (~${Math.floor(maxLength / 2)} Chinese characters) for ${label}. Rewrite shorter and retry.`,
+    `X reply is ${length} weighted characters; maximum is ${max} (~${chinese} Chinese characters) for ${label}. Rewrite shorter and retry.`,
   )
 }
 
 export function xReplyLimitHint(account?: XReplyAccount): string {
-  const maxLength = account?.maxReplyLength ?? 280
-  const chinese = Math.floor(maxLength / 2)
-  const who = account
-    ? `@${account.handle} (${account.isBlueVerified ? 'Premium' : 'standard'})`
-    : 'unverified account (default standard limit until verified)'
-  return `X public reply limit for ${who}: at most ${maxLength} weighted characters (~${chinese} Chinese characters; ASCII counts as 1, CJK/emoji as 2). Over-limit replies or acknowledgements are rejected.`
+  const { max, chinese, label } = xReplyLimit(account, 'unverified account (default standard limit until verified)')
+  return `X public reply limit for ${label}: at most ${max} weighted characters (~${chinese} Chinese characters; ASCII counts as 1, CJK/emoji as 2). Over-limit replies or acknowledgements are rejected.`
 }
 
 export function truncateXReply(input: string, maxLength = 280): string {

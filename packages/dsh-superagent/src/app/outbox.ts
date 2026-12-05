@@ -10,7 +10,7 @@ import type { Store } from './store.ts'
 export interface OutboxHost {
   readonly store: Pick<Store, 'atomic' | 'receipts'>
   readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
-  readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'> & Partial<Pick<SourceRegistry, 'validateOutbound'>>
+  readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'validateOutbound' | 'send'>
   readonly commands: Commands
   paused(): boolean
   repository?(message: OutboundMessage): string | undefined
@@ -33,7 +33,7 @@ export class Outbox implements OutboxPort {
       if (store.receipts.get(message.id)) return
       // Validate IM reply length here; acknowledgements are already validated when decided.
       if (message.kind === 'reply' && message.channel.source === 'feishu') checkedImText(message.text)
-      this.host.sources.validateOutbound?.(message)
+      this.host.sources.validateOutbound(message)
       if (store.receipts.add(message)) effects.enqueue('reply', message.id, {})
     })
   }

@@ -6,6 +6,7 @@ import { UserError, type Ticket } from '../core/index.ts'
 import { canonicalRepoOf } from '../executor/environments.ts'
 import { GITHUB_REPO_SLUG } from '../deployment.ts'
 import { KV } from '../kv.ts'
+import type { Settings } from '../policy.ts'
 import { MAX_INLINE_CHARS, assertMemorySafe, type AgentMemoryStore } from './memory.ts'
 import { ROLE_ID, ROLE_LIMIT, defaultRoles, type Role } from './roles.ts'
 import type { Store } from './store.ts'
@@ -143,7 +144,7 @@ export class AgentRegistry {
   /** Resolves the canonical repository (`owner/repo` or `'default'`) a ticket belongs to. */
   ticketRepository(
     ticket: Ticket,
-    cached?: { known?: readonly string[]; environments?: ReturnType<AgentRegistryHost['store']['settings']>['executor']['environments'] },
+    cached?: { known?: readonly string[]; environments?: Settings['executor']['environments'] },
   ): string {
     const known = cached?.known ?? this.knownRepositories()
     const canonicalize = (candidate: string | undefined): string | undefined => {

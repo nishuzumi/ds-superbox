@@ -267,7 +267,7 @@ export class Sessions {
     return ticketId === undefined ? undefined : this.host.store.tickets.get(ticketId)
   }
   private channelHints(): string {
-    const hints = this.host.channelReplyHints?.().filter(Boolean) ?? []
+    const hints = this.host.channelReplyHints?.() ?? []
     return hints.length ? `\n\n## Channel reply limits\n${hints.map(hint => `- ${hint}`).join('\n')}` : ''
   }
   /** Composes the ACP lead's system prompt with the ticket mandate and frozen worker memory. */

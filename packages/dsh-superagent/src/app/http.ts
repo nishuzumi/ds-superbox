@@ -478,7 +478,6 @@ function classifyTicketForBoard(runtime: HttpHost, view: Snapshot, ticket: Ticke
 function indexTicketsByLocalThread(runtime: HttpHost, allTickets: readonly Ticket[]): Map<string, Ticket[]> {
   const byThread = new Map<string, Ticket[]>()
   const add = (threadId: string, ticket: Ticket) => {
-    if (!threadId) return
     const list = byThread.get(threadId)
     if (list) {
       if (!list.includes(ticket)) list.push(ticket)
@@ -487,7 +486,6 @@ function indexTicketsByLocalThread(runtime: HttpHost, allTickets: readonly Ticke
     }
   }
   for (const item of allTickets) {
-    if (item.deleted) continue
     for (const channel of item.channels) {
       if (channel.source !== LOCAL) continue
       if (channel.thread) {
@@ -508,15 +506,10 @@ function classifyLocalThread(
   runtime: HttpHost,
   view: Snapshot,
   thread: LocalThread,
-  allTickets: readonly Ticket[],
-  options?: BoardClassifyOptions & { byLocalThread?: Map<string, Ticket[]> },
+  byLocalThread: Map<string, Ticket[]>,
+  options?: BoardClassifyOptions,
 ) {
-  const matching = (options?.byLocalThread
-    ? [...(options.byLocalThread.get(thread.id) ?? [])]
-    : allTickets.filter(item => !item.deleted && (
-        item.channels.some(channel => channel.source === LOCAL && (channel.thread === thread.id || channel.address.thread === thread.id || channel.thread === `${LOCAL}:${thread.id}`))
-        || Boolean(runtime.store.triggers?.get?.(item.origin.triggerId)?.threads.some(ref => ref.source === LOCAL && ref.id === thread.id))
-      )))
+  const matching = [...(byLocalThread.get(thread.id) ?? [])]
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   const tickets = matching.map(item => ({ id: item.id, ended: item.ended?.outcome ?? null }))
   const latest = matching[0]
@@ -1457,7 +1450,7 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
       const items: TaskOverviewSummary[] = []
 
       for (const thread of summaries(runtime.local.state)) {
-        const info = classifyLocalThread(runtime, view, thread, allTickets, { ...boardOptions, byLocalThread })
+        const info = classifyLocalThread(runtime, view, thread, byLocalThread, boardOptions)
         for (const t of info.tickets) coveredTicketIds.add(t.id)
         const tk = info.latestTicket
         const updatedAt = info.latestUpdatedAt && info.latestUpdatedAt > thread.updatedAt ? info.latestUpdatedAt : thread.updatedAt
@@ -1528,7 +1521,7 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
         const thread = threadOf(runtime.local.state, id)
         if (!thread) throw new RouteError(404, 'Task not found')
         const allTickets = runtime.store.tickets.list().filter(item => !item.deleted)
-        const info = classifyLocalThread(runtime, snapshot(views(runtime)), thread, allTickets)
+        const info = classifyLocalThread(runtime, snapshot(views(runtime)), thread, indexTicketsByLocalThread(runtime, allTickets))
         const updatedAt = info.latestUpdatedAt && info.latestUpdatedAt > thread.updatedAt ? info.latestUpdatedAt : thread.updatedAt
         return {
           key: `local:${id}`,

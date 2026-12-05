@@ -53,7 +53,7 @@ it('delivers only redacted text to an external source', async () => {
     store: { atomic: h.runtime.store.atomic.bind(h.runtime.store), receipts: {
       ...h.runtime.store.receipts, get: vi.fn().mockReturnValue(receipt), behind: vi.fn().mockReturnValue(false), settle: vi.fn(),
     } },
-    effects, sources: { instance: h.runtime.sources.instance.bind(h.runtime.sources), channelAllowed: () => true, send }, commands: h.runtime.commands,
+    effects, sources: { instance: h.runtime.sources.instance.bind(h.runtime.sources), channelAllowed: () => true, validateOutbound: () => {}, send }, commands: h.runtime.commands,
     paused: () => false, repository: () => 'acme/widgets', redactOutbound,
   })
   await vi.mocked(effects.handle).mock.calls[0]![1]({}, receipt.id)
