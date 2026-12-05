@@ -51,15 +51,15 @@ const usage = { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 800, cach
   peakContextTokens: 5000, contextWindow: 200000, peakContextPct: 3, cacheHitPct: 40, compactions: 1, turns: 4, toolCalls: 7,
   topTools: [{ name: 'bash', count: 5 }] }
 const timeline: TicketTimelineView = { ticketId: 't1', inputTokens: 200000, outputTokens: 13200, cacheReadTokens: 100000, cacheWriteTokens: 0,
-  reasoningTokens: 0, totalTokens: 313200, cacheHitPct: 33, peakContextTokens: 90000, peakContextWindow: 200000, peakContextPct: 45,
-  peakContextRole: 'Lead', totalCompactions: 2, totalTurns: 12, totalToolCalls: 40, teamRoleCount: 1, sessionCount: 3, totalDurationMs: 258000,
-  phases: [{ kind: 'work', label: 'Work', durationMs: 200000, pct: 78 }, { kind: 'audit', label: 'Audit', durationMs: 58000, pct: 22 }],
+  reasoningTokens: 0, totalTokens: 313200, cacheHitPct: 33.333333333333336, peakContextTokens: 90000, peakContextWindow: 200000, peakContextPct: 45.0000000000001,
+  peakContextRole: 'main', totalCompactions: 2, totalTurns: 12, totalToolCalls: 40, teamRoleCount: 1, sessionCount: 3, totalDurationMs: 258000,
+  phases: [{ kind: 'work', label: 'Work', durationMs: 200000, pct: 77.51937984496124 }, { kind: 'audit', label: 'Audit', durationMs: 58000, pct: 22.48062015503876 }],
   roles: [{ ...usage, roleId: 'main', label: '总调度', kind: 'orchestrator', sessionId: 's-main', model: 'm1', usageAvailable: true },
     { ...usage, roleId: 'rev', label: 'Reviewer', kind: 'teammate', sessionId: 's-rev', usageAvailable: false }],
   events: [{ id: 'e1', at: '2026-09-22T00:00:00Z', kind: 'dispatch', tone: 'info', title: '派发', roleId: 'main', usage },
     { id: 'e2', at: '2026-09-22T00:04:18Z', kind: 'pull', tone: 'success', title: 'PR 已开', url: 'https://github.com/acme/app/pull/1' }] }
 
-it('loads the timeline only when opened and expands one step at a time', async () => {
+it('loads the timeline only when opened, rounds percentages, maps peak role label and expands one step at a time', async () => {
   server.timelines.t1 = timeline
   at({ page: 'execution', id: 't1' })
   await mount()
@@ -68,6 +68,11 @@ it('loads the timeline only when opened and expands one step at a time', async (
   expect(requests('GET', 'tickets/t1/timeline')).toHaveLength(1)
   const kpis = all('.dt-tl-kpi-value').map(item => item.textContent)
   expect(kpis).toEqual(['313.2k', '90.0k / 200.0k (45%)', '3 会话 · 12 轮 · 40 工具', '4m 18s'])
+  const kpiSubs = all('.dt-tl-kpi-sub').map(item => item.textContent)
+  expect(kpiSubs[0]).toContain('33.3%')
+  expect(kpiSubs[0]).not.toContain('33.333')
+  expect(kpiSubs[1]).toContain('总调度')
+  expect(document.querySelector('.dt-scroll-x .dt-tl-roles')).not.toBeNull()
   const unavailable = document.querySelector('[data-tl-role="rev"]')!
   expect(unavailable.getAttribute('data-usage')).toBe('unavailable')
   expect(unavailable.textContent).toContain(zh.timelineUsageUnavailable)
@@ -75,6 +80,7 @@ it('loads the timeline only when opened and expands one step at a time', async (
   expect(all('[data-tl-usage-detail]')).toHaveLength(0)
   await click(zh.timelineShowDetail)
   const detail = document.querySelector('[data-tl-usage-detail]')!
+  expect(detail.querySelector('.dt-contents')).toBeNull()
   expect(detail.textContent).toContain('cacheWriteTokens40')
   expect(detail.textContent).toContain('reasoningTokens90')
   expect(detail.textContent).toContain('bash ×5')

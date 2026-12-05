@@ -52,7 +52,7 @@ import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { readTimelineSession, ticketTimeline } from './views/timeline.ts'
-import { ownerNotifyTestSchema, ownerNotifyUpdateSchema, type OwnerNotify } from './owner-notify.ts'
+import { OwnerNotifyError, ownerNotifyTestSchema, ownerNotifyUpdateSchema, type OwnerNotify } from './owner-notify.ts'
 import type { TemplateSessions } from './template-sessions.ts'
 
 const CreateAgentBody = z.object({
@@ -158,6 +158,7 @@ function failure(error: unknown): [number, Record<string, unknown>] {
   }
   if (error instanceof SetupError) return [400, { error: error.message, setup: error.problem }]
   if (error instanceof RouteError) return [error.status, { error: error.message }]
+  if (error instanceof OwnerNotifyError) return [error.status, { error: error.message }]
   if (error instanceof XDraftError) return [error.status, { error: error.message }]
   if (error instanceof GithubWebhookSelectionError) return [400, { error: error.message }]
   if (error instanceof VmError) return [error.status, { error: error.message }]

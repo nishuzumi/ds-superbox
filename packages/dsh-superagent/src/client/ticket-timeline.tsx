@@ -22,13 +22,17 @@ export function formatDuration(ms: number | undefined): string {
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
+export function formatPct(pct: number): string {
+  return `${Number(pct.toFixed(1))}%`
+}
+
 function ContextBar({ pct }: { pct?: number }) {
   return <span className="dt-tl-bar" aria-hidden><span className="dt-tl-bar-fill" data-high={(pct ?? 0) >= 80 || undefined}
     style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} /></span>
 }
 function contextText(tokens?: number, window?: number, pct?: number) {
   if (tokens === undefined) return '—'
-  return `${formatTokens(tokens)}${window ? ` / ${formatTokens(window)}` : ''}${pct !== undefined ? ` (${pct}%)` : ''}`
+  return `${formatTokens(tokens)}${window ? ` / ${formatTokens(window)}` : ''}${pct !== undefined ? ` (${formatPct(pct)})` : ''}`
 }
 
 function Kpi({ label, value, sub, children }: { label: string; value: string; sub?: string; children?: ReactNode }) {
@@ -36,7 +40,7 @@ function Kpi({ label, value, sub, children }: { label: string; value: string; su
     {children}{sub && <span className="dt-tl-kpi-sub">{sub}</span>}</div>
 }
 
-function RoleRow({ role, sessions }: { role: Role; sessions: boolean }) {
+function RoleRow({ role }: { role: Role }) {
   const { t } = usePanel()
   const na = !role.usageAvailable
   return <tr data-tl-role={role.roleId} data-usage={na ? 'unavailable' : undefined}>
@@ -48,9 +52,9 @@ function RoleRow({ role, sessions }: { role: Role; sessions: boolean }) {
       <td><span className="dt-tl-ctx"><ContextBar pct={role.peakContextPct} />{contextText(role.peakContextTokens, role.contextWindow,
         role.peakContextPct)}{role.compactions > 0 && <span className="dt-hint">{t('timelineCompactions', { count: role.compactions })}</span>}</span></td>
       <td>{formatTokens(role.inputTokens)} / {formatTokens(role.outputTokens)}{role.cacheHitPct !== undefined
-        && <span className="dt-hint"> · {role.cacheHitPct}%</span>}</td>
+        && <span className="dt-hint"> · {formatPct(role.cacheHitPct)}</span>}</td>
     </>}
-    <td>{sessions && role.sessionId ? <SessionButton sessionId={role.sessionId} label={t('timelineOpen')} /> : null}</td>
+    <td>{role.sessionId ? <SessionButton sessionId={role.sessionId} label={t('timelineOpen')} /> : null}</td>
   </tr>
 }
 
@@ -60,13 +64,13 @@ function UsageDetail({ usage }: { usage: Usage }) {
     ['cacheWriteTokens', usage.cacheWriteTokens], ['outputTokens', usage.outputTokens], ['reasoningTokens', usage.reasoningTokens],
     ['compactions', usage.compactions]]
   return <div className="dt-tl-usage-detail" data-tl-usage-detail>
-    <dl className="dt-tl-usage-grid">{rows.map(([key, value]) => <div key={key} className="dt-contents"><dt>{key}</dt><dd>{value.toLocaleString()}</dd></div>)}</dl>
+    <dl className="dt-tl-usage-grid">{rows.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value.toLocaleString()}</dd></div>)}</dl>
     {usage.topTools.length > 0 && <div className="dt-tl-tools">{t('timelineTopTools')}{usage.topTools.map(tool => <Tag key={tool.name} tone="quiet">
       {tool.name} ×{tool.count}</Tag>)}</div>}
   </div>
 }
 
-function EventRow({ event, roles, sessions }: { event: TicketTimelineEvent; roles: Map<string, string>; sessions: boolean }) {
+function EventRow({ event, roles }: { event: TicketTimelineEvent; roles: Map<string, string> }) {
   const { t } = usePanel()
   const [open, setOpen] = useState(false)
   const usage = event.usage
@@ -85,7 +89,7 @@ function EventRow({ event, roles, sessions }: { event: TicketTimelineEvent; role
         <span>{when(event.at, t('lang'))}</span>
         {event.durationMs !== undefined && <span>{formatDuration(event.durationMs)}</span>}
         {event.url && /^https?:\/\//i.test(event.url) && <ExternalLink href={event.url}>{t('timelineLink')}</ExternalLink>}
-        {sessions && event.sessionId && <SessionButton sessionId={event.sessionId} label={t('timelineOpen')} />}
+        {event.sessionId && <SessionButton sessionId={event.sessionId} label={t('timelineOpen')} />}
         {usage && <button type="button" className="dt-textlink dt-tl-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           {t(open ? 'timelineHideDetail' : 'timelineShowDetail')}</button>}
       </div>
@@ -94,16 +98,17 @@ function EventRow({ event, roles, sessions }: { event: TicketTimelineEvent; role
   </li>
 }
 
-function TimelineBody({ data, sessions }: { data: TicketTimelineView; sessions: boolean }) {
+function TimelineBody({ data }: { data: TicketTimelineView }) {
   const { t } = usePanel()
   const roles = new Map(data.roles.map(role => [role.roleId, role.label]))
+  const peakRole = data.peakContextRole ? roles.get(data.peakContextRole) ?? data.peakContextRole : undefined
   return <div className="dt-tl" data-tl-loaded={data.ticketId}>
     <div className="dt-tl-kpis">
       <Kpi label={t('timelineTokens')} value={formatTokens(data.totalTokens)} sub={t('timelineTokensSub', { input: formatTokens(data.inputTokens),
         output: formatTokens(data.outputTokens), reasoning: formatTokens(data.reasoningTokens),
-        cache: data.cacheHitPct === undefined ? '—' : `${data.cacheHitPct}%` })} />
+        cache: data.cacheHitPct === undefined ? '—' : formatPct(data.cacheHitPct) })} />
       <Kpi label={t('timelineContext')} value={contextText(data.peakContextTokens, data.peakContextWindow, data.peakContextPct)}
-        sub={[t('timelineCompactions', { count: data.totalCompactions }), data.peakContextRole].filter(Boolean).join(' · ')}>
+        sub={[t('timelineCompactions', { count: data.totalCompactions }), peakRole].filter(Boolean).join(' · ')}>
         <ContextBar pct={data.peakContextPct} /></Kpi>
       <Kpi label={t('timelineTeam')} value={t('timelineTeamValue', { sessions: data.sessionCount, turns: data.totalTurns, tools: data.totalToolCalls })}
         sub={data.teamRoleCount > 0 ? `Team ×${data.teamRoleCount}` : undefined} />
@@ -111,19 +116,19 @@ function TimelineBody({ data, sessions }: { data: TicketTimelineView; sessions: 
     </div>
     {data.phases.length > 0 && <div className="dt-tl-phases" data-tl-phases>{data.phases.map((phase, index) => <span key={index}
       className="dt-tl-phase" data-kind={phase.kind} style={{ flexGrow: Math.max(phase.pct, 1) }}
-      title={`${t(`timelinePhase_${phase.kind}` as DshSuperagentKey)} · ${formatDuration(phase.durationMs)} (${phase.pct}%)`} />)}</div>}
-    {data.roles.length > 0 && <table className="dt-table dt-tl-roles">
+      title={`${t(`timelinePhase_${phase.kind}` as DshSuperagentKey)} · ${formatDuration(phase.durationMs)} (${formatPct(phase.pct)})`} />)}</div>}
+    {data.roles.length > 0 && <div className="dt-scroll-x"><table className="dt-table dt-tl-roles">
       <thead><tr><th>{t('timelineRole')}</th><th>{t('timelineModel')}</th><th>{t('timelineTurns')}</th><th>{t('timelineContext')}</th>
         <th>{t('timelineTokenCols')}</th><th /></tr></thead>
-      <tbody>{data.roles.map(role => <RoleRow key={role.roleId} role={role} sessions={sessions} />)}</tbody>
-    </table>}
-    {data.events.length ? <ol className="dt-tl-events">{data.events.map(event => <EventRow key={event.id} event={event} roles={roles}
-      sessions={sessions} />)}</ol> : <Hint>{t('timelineEmpty')}</Hint>}
+      <tbody>{data.roles.map(role => <RoleRow key={role.roleId} role={role} />)}</tbody>
+    </table></div>}
+    {data.events.length ? <ol className="dt-tl-events">{data.events.map(event => <EventRow key={event.id} event={event} roles={roles} />)}</ol>
+      : <Hint>{t('timelineEmpty')}</Hint>}
   </div>
 }
 
-/** `sessions` is false for VM tickets, whose sessions are reached through the VM mirror instead of the local session opener. */
-export function TicketTimeline({ ticketId, sessions }: { ticketId: string; sessions: boolean }) {
+/** Lazy-loaded ticket trace and usage disclosure; VM mirror session IDs are resolved server-side so any non-empty sessionId opens directly. */
+export function TicketTimeline({ ticketId }: { ticketId: string }) {
   const { t, call } = usePanel()
   const [open, setOpen] = useState(false)
   const [nonce, setNonce] = useState(0)
@@ -136,6 +141,7 @@ export function TicketTimeline({ ticketId, sessions }: { ticketId: string; sessi
       (error: unknown) => { if (live) setState(previous => ({ ...previous, error: errorText(error), loading: false })) })
     return () => { live = false }
   }, [open, nonce, ticketId, call])
+  const data = state.data?.ticketId === ticketId ? state.data : undefined
   return <DisclosureRow icon={<Icon name="queue" />} title={t('timelineTitle')} open={open} onToggle={() => setOpen(!open)}>
     <div className="dt-disclosure-body" data-ticket-timeline={ticketId}>
       <div className="dt-tl-toolbar">
@@ -144,7 +150,7 @@ export function TicketTimeline({ ticketId, sessions }: { ticketId: string; sessi
           onClick={() => setNonce(nonce + 1)}>{t('timelineRefresh')}</Button>
       </div>
       {state.error && <p className="dt-error" role="alert">{state.error}</p>}
-      {state.data && <TimelineBody data={state.data} sessions={sessions} />}
+      {data && <TimelineBody data={data} />}
     </div>
   </DisclosureRow>
 }

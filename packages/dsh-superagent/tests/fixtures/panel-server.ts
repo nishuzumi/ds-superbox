@@ -329,8 +329,8 @@ function initial(): PanelServer {
   return {
     kinds: [...KINDS], xDrafts: [], telegramCredentials: {}, githubCredentials: {}, githubRepositories: [], vmCounts: {}, timelines: {},
     ownerNotify: { view: { enabled: false, panelUrl: '', quietHours: { enabled: false, start: '23:00', end: '08:00' },
-      bark: { enabled: true, serverUrl: 'https://api.day.app', keyRef: 'BARK_DEVICE_KEY', keyConfigured: false },
-      webhook: { enabled: false, url: '', tokenRef: 'OWNER_WEBHOOK_TOKEN', tokenConfigured: false } } },
+      bark: { enabled: true, serverUrl: 'https://api.day.app', keyRef: 'BARK_DEVICE_KEY', keyConfigured: false, keyWritable: true },
+      webhook: { enabled: false, url: '', tokenRef: 'OWNER_WEBHOOK_TOKEN', tokenConfigured: false, tokenWritable: true } } },
     notifyResult: { ok: true, status: 200, durationMs: 120 },
     health: {}, down: false, pending: 0, opened: [], openedVms: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
@@ -419,9 +419,9 @@ function saveOwnerNotify(body: OwnerNotifyUpdate): OwnerNotifyView {
   state.view = { enabled: body.enabled ?? view.enabled, panelUrl: body.panelUrl ?? view.panelUrl,
     quietHours: { ...view.quietHours, ...body.quietHours },
     bark: { enabled: body.bark?.enabled ?? view.bark.enabled, serverUrl: body.bark?.serverUrl ?? view.bark.serverUrl, keyRef: view.bark.keyRef,
-      keyConfigured: bark.configured, ...bark.masked ? { keyMasked: bark.masked } : {} },
+      keyConfigured: bark.configured, keyWritable: view.bark.keyWritable, ...bark.masked ? { keyMasked: bark.masked } : {} },
     webhook: { enabled: body.webhook?.enabled ?? view.webhook.enabled, url: body.webhook?.url ?? view.webhook.url, tokenRef: view.webhook.tokenRef,
-      tokenConfigured: webhook.configured, ...webhook.masked ? { tokenMasked: webhook.masked } : {} } }
+      tokenConfigured: webhook.configured, tokenWritable: view.webhook.tokenWritable, ...webhook.masked ? { tokenMasked: webhook.masked } : {} } }
   return state.view
 }
 type FullRouteParams<K extends keyof FullApi> = K extends keyof Api ? RouteParams<K> : unknown

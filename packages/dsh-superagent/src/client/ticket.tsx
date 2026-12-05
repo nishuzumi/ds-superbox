@@ -267,7 +267,7 @@ export function TicketPage({ id }: { id: string }) {
         context={thread.context} />)}</ul>
     </Section>}
     <div className="dt-details">
-      <TicketTimeline ticketId={data.id} sessions={!data.vm && !data.vmEphemeral} />
+      <TicketTimeline ticketId={data.id} />
       {data.teamActivity && <TicketTeamDetails activity={data.teamActivity} />}
       {data.watchdog?.events.length ? <Details icon="alert" title={t('watchdogRecords', { count: data.watchdog.events.length })}>
         <WatchdogRecords events={data.watchdog.events} /></Details> : null}

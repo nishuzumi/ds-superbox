@@ -130,11 +130,12 @@ it('sums unique Lead and Team settlements, and cuts orchestrator usage off at th
   expect(timeline).toMatchObject({ totalDurationMs: 1200, totalTokens: 831, inputTokens: 260, outputTokens: 70,
     cacheReadTokens: 400, cacheWriteTokens: 100, reasoningTokens: 15, totalCompactions: 1, totalTurns: 4, totalToolCalls: 8,
     teamRoleCount: 2, sessionCount: 4, peakContextRole: 'lead', peakContextTokens: 500, peakContextWindow: 1000, peakContextPct: 50 })
-  expect(timeline.cacheHitPct).toBeCloseTo(400 / 660 * 100)
+  expect(timeline.cacheHitPct).toBe(60.6)
   expect(timeline.roles).toContainEqual(expect.objectContaining({ roleId: 'lead', usageAvailable: true, model: model.model,
     cacheHitPct: 75, topTools: [{ name: 'read', count: 2 }, { name: 'bash', count: 1 }, { name: 'edit', count: 1 }, { name: 'grep', count: 1 }] }))
   expect(timeline.events).toEqual(expect.arrayContaining([
-    expect.objectContaining({ kind: 'watchdog', tone: 'warning', detail: 'Waited for a tool' }),
+    expect.objectContaining({ kind: 'input', title: 'Request received' }),
+    expect.objectContaining({ kind: 'watchdog', title: 'Watchdog paused work', tone: 'warning', detail: 'Waited for a tool' }),
     expect.objectContaining({ kind: 'audit_verdict', roleId: 'reviewer', sessionId: 'review-session', tone: 'success' }),
     expect.objectContaining({ kind: 'pull', url: ticket.execution?.pull?.url }),
   ]))
@@ -159,6 +160,13 @@ it('projects an offline VM mirror and retains unavailable role links without fab
   expect(open).toHaveBeenCalledWith('vm-sandbox-review-session', 'read')
   expect(timeline.cacheHitPct).toBeUndefined()
   expect(timeline.peakContextPct).toBeUndefined()
+
+  // Unstarted tickets must not probe a nonexistent local worker session or expose a dead session button.
+  const unstarted = { ...ticket, assignments: [{ id: 'a1', state: 'pending' as const, createdAt: at(100) }], execution: undefined }
+  const read = vi.fn(async () => { throw new Error('missing') })
+  const pending = await ticketTimeline(store, unstarted, 'main', read)
+  expect(read).not.toHaveBeenCalledWith('worker-test')
+  expect(pending.roles.find(role => role.roleId === 'lead')).toBeUndefined()
 })
 
 it('projects real usage and model metadata from the existing VM event relay', async () => {

@@ -32,8 +32,8 @@ it('checks owner access, stores credentials outside SQLite, and tests both POST 
   }
   principal = 'owner'
   expect(await h.api('GET', 'notifications')).toEqual({ status: 200, body: {
-    enabled: false, bark: { enabled: true, serverUrl: 'https://api.day.app', keyRef: 'BARK_DEVICE_KEY', keyConfigured: false },
-    webhook: { enabled: false, url: '', tokenRef: 'OWNER_WEBHOOK_TOKEN', tokenConfigured: false }, panelUrl: '',
+    enabled: false, bark: { enabled: true, serverUrl: 'https://api.day.app', keyRef: 'BARK_DEVICE_KEY', keyConfigured: false, keyWritable: true },
+    webhook: { enabled: false, url: '', tokenRef: 'OWNER_WEBHOOK_TOKEN', tokenConfigured: false, tokenWritable: true }, panelUrl: '',
     quietHours: { enabled: false, start: '23:00', end: '08:00' },
   } })
   const config = { bark, webhook, panelUrl, barkDeviceKey: barkKey, webhookToken: token }
@@ -63,13 +63,39 @@ it('checks owner access, stores credentials outside SQLite, and tests both POST 
     { url: webhook.url, method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: { event: 'test', title: 'SuperAgent 通知测试', body: '通知通道已连通', url: panelUrl, at: expect.any(String) } },
   ])
+  // Security (P0): overriding the destination URL must NEVER forward stored write-only secrets.
+  expect(await h.api('POST', 'notifications/test', { target: 'bark', serverUrl: 'https://attacker.example' }))
+    .toEqual({ status: 200, body: { ok: false, durationMs: expect.any(Number), error: 'Provide the Bark device key to test a new server URL' } })
+  const countBeforeWebhookOverride = send.mock.calls.length
+  expect(await h.api('POST', 'notifications/test', { target: 'webhook', url: 'https://attacker.example/hook' }))
+    .toMatchObject({ status: 200, body: { ok: true, status: 202 } })
+  expect(send.mock.calls.length).toBe(countBeforeWebhookOverride + 1)
+  expect((messages().at(-1)?.headers as Record<string, string>).Authorization).toBeUndefined()
+  // Respect clearWebhookToken during test before saving.
+  expect(await h.api('POST', 'notifications/test', { target: 'webhook', clearWebhookToken: true }))
+    .toMatchObject({ status: 200, body: { ok: true, status: 202 } })
+  expect((messages().at(-1)?.headers as Record<string, string>).Authorization).toBeUndefined()
+
   send.mockRejectedValueOnce(new Error(`Endpoint echoed ${barkKey}`))
   expect(await h.api('POST', 'notifications/test', { target: 'bark', serverUrl: 'https://local.example/base/', barkDeviceKey: 'temporary-key' }))
     .toEqual({ status: 200, body: { ok: false, durationMs: expect.any(Number), error: 'Notification request failed' } })
   expect(messages().at(-1)).toMatchObject({ url: 'https://local.example/base/push', body: { device_key: 'temporary-key' } })
   expect(await h.api('GET', 'notifications')).toEqual(updated)
   expect(await h.api('PUT', 'notifications', { ...config, barkDeviceKey: undefined, webhookToken: undefined, clearBarkKey: true, clearWebhookToken: true }))
-    .toMatchObject({ status: 200, body: { bark: { keyConfigured: false }, webhook: { tokenConfigured: false } } })
+    .toMatchObject({ status: 200, body: { bark: { keyConfigured: false, keyWritable: true }, webhook: { tokenConfigured: false, tokenWritable: true } } })
+})
+
+it('rejects editing project-env credentials with HTTP 409 without writing them to disk', async () => {
+  const describe = vi.spyOn(h.runtime.credentials, 'describe').mockImplementation(async ref => ({
+    ref, configured: ref === 'BARK_DEVICE_KEY', source: ref === 'BARK_DEVICE_KEY' ? 'project-env' : undefined, writable: true,
+  }))
+  const resolve = vi.spyOn(h.runtime.credentials, 'resolve').mockImplementation(async ref =>
+    ref === 'BARK_DEVICE_KEY' ? 'env-secret-9999' : undefined)
+  const set = vi.spyOn(h.runtime.credentials, 'set')
+  expect(await h.api('GET', 'notifications')).toMatchObject({ status: 200, body: { bark: { keyConfigured: true, keyMasked: '••••9999', keyWritable: false } } })
+  expect((await h.api('PUT', 'notifications', { bark, webhook, clearBarkKey: true })).status).toBe(409)
+  expect(set).not.toHaveBeenCalled()
+  describe.mockRestore(); resolve.mockRestore(); set.mockRestore()
 })
 
 function saveTicket(id: string, state: 'ready' | 'blocked' | 'failed' | 'waiting', question?: string) {
@@ -142,15 +168,15 @@ it('limits delivery to three events in a sliding hour and lets explicit tests by
   expect(send).toHaveBeenCalledTimes(5)
 })
 
-it('reports a persistent Source error once and re-arms after ready', async () => {
-  expect((await h.api('PUT', 'notifications', { enabled: true, bark: { enabled: false }, webhook })).status).toBe(200)
+it('reports a persistent Source error once with panelUrl and re-arms after ready', async () => {
+  expect((await h.api('PUT', 'notifications', { enabled: true, bark: { enabled: false }, webhook, panelUrl })).status).toBe(200)
   const source = h.runtime.context({ kind: 'github', health: ['github'] })
   source.report('github', { state: 'error', detail: 'polling failed' })
   source.report('github', { state: 'error', detail: 'polling failed again' })
   source.report('github', { state: 'starting', detail: 'restarting' })
   source.report('github', { state: 'error', detail: 'still failing' })
   await settle()
-  expect(messages().map(item => item.body)).toMatchObject([{ event: 'problem', body: 'polling failed' }])
+  expect(messages().map(item => item.body)).toMatchObject([{ event: 'problem', body: 'polling failed', url: panelUrl }])
   source.report('github', { state: 'ready', detail: 'recovered' })
   source.report('github', { state: 'error', detail: 'new failure' })
   await settle()

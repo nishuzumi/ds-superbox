@@ -16,15 +16,19 @@ const configOf = (view: OwnerNotifyView): Config => ({ enabled: view.enabled, pa
   bark: { enabled: view.bark.enabled, serverUrl: view.bark.serverUrl }, webhook: { enabled: view.webhook.enabled, url: view.webhook.url } })
 const secretChanged = (secret: Secret) => secret.clear || !!secret.value.trim()
 
-function SecretField({ label, configured, masked, secret, onChange, placeholder }: {
-  label: string; configured: boolean; masked?: string; secret: Secret; onChange: (next: Secret) => void; placeholder: string
+function SecretField({ label, configured, writable, masked, secret, onChange, placeholder }: {
+  label: string; configured: boolean; writable: boolean; masked?: string; secret: Secret; onChange: (next: Secret) => void; placeholder: string
 }) {
   const { t } = usePanel()
-  const showInput = !configured || secret.editing
-  return <label className="dt-field" data-on-secret={secret.clear ? 'clear' : showInput ? 'input' : 'configured'}>
+  const showInput = writable && (!configured || secret.editing)
+  return <label className="dt-field" data-on-secret={!writable ? 'readonly' : secret.clear ? 'clear' : showInput ? 'input' : 'configured'}>
     <span className="dt-field-head">{label}</span>
-    {secret.clear ? <span className="dt-on-secret-row"><Tag tone="warning">{t('ownerNotifyWillClear')}</Tag>
-      <Button variant="ghost" size="sm" onClick={() => onChange(NO_SECRET)}>{t('ownerNotifyUndo')}</Button></span>
+    {!writable ? <span className="dt-on-secret-row">
+      <Tag tone={configured ? 'success' : 'quiet'}>{configured ? t('ownerNotifyConfigured', { masked: masked ?? '••••' }) : t('ownerNotifyReadOnly')}</Tag>
+      {configured && <Tag tone="quiet">{t('ownerNotifyReadOnly')}</Tag>}
+    </span>
+      : secret.clear ? <span className="dt-on-secret-row"><Tag tone="warning">{t('ownerNotifyWillClear')}</Tag>
+        <Button variant="ghost" size="sm" onClick={() => onChange(NO_SECRET)}>{t('ownerNotifyUndo')}</Button></span>
       : showInput ? <span className="dt-on-secret-row">
         <Input type="password" autoComplete="new-password" value={secret.value} placeholder={placeholder}
           onChange={event => onChange({ ...secret, value: event.target.value })} />
@@ -110,10 +114,10 @@ export function OwnerNotifyCard() {
             <label className="dt-field"><span className="dt-field-head">{t('ownerNotifyBarkServer')}</span>
               <Input value={draft.bark.serverUrl} placeholder="https://api.day.app"
                 onChange={event => set({ bark: { ...draft.bark, serverUrl: event.target.value } })} /></label>
-            <SecretField label={t('ownerNotifyBarkKey')} configured={view.bark.keyConfigured} masked={view.bark.keyMasked} secret={barkKey}
+            <SecretField label={t('ownerNotifyBarkKey')} configured={view.bark.keyConfigured} writable={view.bark.keyWritable} masked={view.bark.keyMasked} secret={barkKey}
               onChange={setBarkKey} placeholder={t('ownerNotifyBarkKeyPlaceholder')} />
             <TestButton target="bark" body={() => ({ target: 'bark', serverUrl: draft.bark.serverUrl.trim() || undefined, panelUrl,
-              ...barkKey.value.trim() ? { barkDeviceKey: barkKey.value.trim() } : {} })} />
+              ...barkKey.clear ? { clearBarkKey: true } : barkKey.value.trim() ? { barkDeviceKey: barkKey.value.trim() } : {} })} />
           </>}
         </div>
         <div className="dt-on-group" data-on-target="webhook">
@@ -123,10 +127,10 @@ export function OwnerNotifyCard() {
             <label className="dt-field"><span className="dt-field-head">{t('ownerNotifyWebhookUrl')}</span>
               <Input value={draft.webhook.url} placeholder="https://example.com/hook"
                 onChange={event => set({ webhook: { ...draft.webhook, url: event.target.value } })} /></label>
-            <SecretField label={t('ownerNotifyWebhookToken')} configured={view.webhook.tokenConfigured} masked={view.webhook.tokenMasked}
+            <SecretField label={t('ownerNotifyWebhookToken')} configured={view.webhook.tokenConfigured} writable={view.webhook.tokenWritable} masked={view.webhook.tokenMasked}
               secret={webhookToken} onChange={setWebhookToken} placeholder={t('ownerNotifyOptional')} />
             <TestButton target="webhook" body={() => ({ target: 'webhook', url: draft.webhook.url.trim() || undefined, panelUrl,
-              ...webhookToken.value.trim() ? { webhookToken: webhookToken.value.trim() } : {} })} />
+              ...webhookToken.clear ? { clearWebhookToken: true } : webhookToken.value.trim() ? { webhookToken: webhookToken.value.trim() } : {} })} />
           </>}
         </div>
         <label className="dt-field"><span className="dt-field-head">{t('ownerNotifyPanelUrl')}</span>

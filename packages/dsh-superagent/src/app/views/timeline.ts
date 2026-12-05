@@ -77,27 +77,48 @@ export async function readTimelineSession(ctx: Context, id: string): Promise<Log
 }
 
 const emptyTokens = (): TokenTotals => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 0 })
-const percent = (value: number, base: number): number | undefined => base > 0 ? value / base * 100 : undefined
+const round1 = (value: number) => Math.round(value * 10) / 10
+const percent = (value: number, base: number): number | undefined => base > 0 ? round1(value / base * 100) : undefined
 const cacheHit = (usage: TokenTotals) => percent(usage.cacheReadTokens, usage.inputTokens + usage.cacheReadTokens)
 const iso = (time: number) => new Date(time).toISOString()
 const duration = (start: string, end: string) => Math.max(0, Date.parse(end) - Date.parse(start))
+const clampDetail = (text: string | undefined, max = 480) => {
+  if (!text) return undefined
+  const trimmed = text.trim()
+  if (!trimmed) return undefined
+  const chars = Array.from(trimmed)
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : trimmed
+}
+const inputTitle = (kind: string, isOrigin: boolean) =>
+  isOrigin ? 'Request received' : kind === 'trigger' ? 'Message received' : kind === 'text' ? 'Person message' : kind === 'note' ? 'Operator note' : kind
+const watchdogTitle = (action: string) => {
+  const labels: Record<string, string> = {
+    on_track: 'Watchdog on track',
+    observed: 'Watchdog observed',
+    nudged: 'Watchdog nudged',
+    circuit_broken: 'Watchdog paused work',
+    stop_unconfirmed: 'Watchdog stop unconfirmed',
+  }
+  return labels[action] ?? `Watchdog ${action.replace(/_/g, ' ')}`
+}
+const humanCode = (value: string | undefined) =>
+  value ? value.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() : undefined
 
-/** Candidate delivery identifies the shared orchestrator's work. A shared candidate batch has no per-ticket token split. */
+/** Candidate delivery identifies the shared orchestrator's work. A shared orchestrator turn has no per-ticket token split. */
 function assessmentRange(events: readonly SessionEvent[], decision: Decision | undefined): [number, number] | undefined {
   if (!decision) return undefined
   const candidate = messageId(key(`candidate:${decision.evalId}`))
   let turnOpen = false, start: number | undefined
-  let candidates = 0
+  let messages = 0
   let end = Date.parse(decision.at)
   for (const event of events) {
     if (event.time > end) break
-    if (event.type === 'turn/start') { turnOpen = true; candidates = 0 }
+    if (event.type === 'turn/start') { turnOpen = true; messages = 0 }
     if (event.type === 'user/message' && turnOpen && event.data.source.kind === 'dsh-superagent') {
-      const data = event.data.content[0]
-      if (data?.type === 'text' && data.text.startsWith('{"kind":"candidate",')) candidates++
+      messages++
       if (event.data.id === candidate) start = event.seq
     }
-    if (start !== undefined && candidates > 1) return undefined
+    if (start !== undefined && messages > 1) return undefined
     if (event.type === 'turn/end') {
       if (start !== undefined) { end = event.time; break }
       turnOpen = false
@@ -116,6 +137,7 @@ function summarize(ref: RoleRef, log: Log | undefined, decision?: Decision): { r
   if (ref.kind === 'orchestrator' && !range) return { role, spans }
   let first: number | undefined, lastModel: string | undefined
   for (const event of events) {
+    if (range && event.time > range[1]) break
     const plugin = pluginRecordOf(event)
     const context = plugin?.type === 'plugin:superagent/request-context' ? plugin.data
       : event.type === 'request/context' && !ref.sessionId.startsWith('vm-') ? event.data : undefined
@@ -128,7 +150,7 @@ function summarize(ref: RoleRef, log: Log | undefined, decision?: Decision): { r
       else windows.delete(route)
       lastModel = route
     }
-    if (event.seq < inheritedEventCount || (range && (event.seq < range[0] || event.time > range[1]))) continue
+    if (event.seq < inheritedEventCount || (range && event.seq < range[0])) continue
     if (event.type === 'turn/start') first = event.time
     if (event.type === 'turn/end' && first !== undefined) {
       spans.push({ kind: 'work', start: first, end: event.time }); first = undefined
@@ -163,6 +185,7 @@ function summarize(ref: RoleRef, log: Log | undefined, decision?: Decision): { r
       role.peakContextPct = role.contextWindow ? percent(promptTokens, role.contextWindow) : undefined
     }
   }
+  if (!role.model && lastModel && (role.usageAvailable || role.turns > 0)) role.model = lastModel.slice(lastModel.indexOf('/') + 1)
   if (role.peakContextTokens === undefined && lastModel) role.contextWindow = windows.get(lastModel)
   Object.assign(role, totals, { cacheHitPct: cacheHit(totals), topTools: [...tools].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, 4)
     .map(([name, count]) => ({ name, count })) })
@@ -183,7 +206,7 @@ function phases(start: number, end: number, spans: Span[]): TicketTimelineView['
   }
   let remaining = 100
   return [...totals].map(([kind, durationMs], index) => {
-    const pct = index === totals.size - 1 ? remaining : durationMs / (end - start) * 100
+    const pct = index === totals.size - 1 ? Math.max(0, round1(remaining)) : round1(durationMs / (end - start) * 100)
     remaining -= pct
     return { kind, label: phaseLabels[kind], durationMs, pct }
   })
@@ -196,7 +219,8 @@ export async function ticketTimeline(store: TimelineStore, ticket: Ticket, maste
   const watchdog = store.get(KV.watchdog.ticket(ticket.id)) ?? []
   const env = ticket.execution?.environment
   const sessionId = (id: string) => env ? mirrorId(env, id) : id
-  const lead: RoleRef = { roleId: 'lead', label: 'Lead', kind: 'lead', sessionId: sessionId(workerSessionId(ticket.id)) }
+  const hasStartedLead = ticket.assignments.some(assignment => assignment.startedAt) && (!ticket.execution?.ephemeral || !!env)
+  const lead: RoleRef = { roleId: 'lead', label: 'Lead', kind: 'lead', sessionId: hasStartedLead ? sessionId(workerSessionId(ticket.id)) : '' }
   const master: RoleRef = { roleId: 'orchestrator', label: 'Orchestrator', kind: 'orchestrator', sessionId: masterId }
   const refs = [master, lead, ...Object.entries(dispatch?.agents ?? {}).map(([roleId, member]): RoleRef => ({
     roleId, label: dispatch?.roster.find(role => role.id === roleId)?.name ?? roleId, kind: 'teammate', sessionId: sessionId(member.agent),
@@ -223,9 +247,14 @@ export async function ticketTimeline(store: TimelineStore, ticket: Ticket, maste
   if (origin && !ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === origin.id)) {
     add({ id: `trigger:${origin.id}`, at: origin.at, kind: 'input', tone: 'neutral', title: 'Request received', url: origin.url })
   }
-  for (const input of ticket.inputs) add({ id: `input:${input.id}`, at: input.at, kind: 'input', tone: 'neutral', title: input.kind,
-    detail: 'text' in input ? input.text : 'note' in input ? input.note : undefined })
-  if (decision) add({ id: `decision:${decision.id}`, at: decision.at, kind: 'assessment', tone: 'info', title: 'Intake decision', detail: reasonText(decision.reason) }, master, true)
+  for (const input of ticket.inputs) {
+    const isOrigin = input.kind === 'trigger' && input.triggerId === ticket.origin.triggerId
+    const trigger = input.kind === 'trigger' ? store.triggers.get(input.triggerId) : undefined
+    add({ id: `input:${input.id}`, at: input.at, kind: 'input', tone: 'neutral', title: inputTitle(input.kind, isOrigin),
+      detail: clampDetail('text' in input ? input.text : 'note' in input ? input.note : undefined),
+      url: trigger?.url ?? (isOrigin ? origin?.url : undefined) })
+  }
+  if (decision) add({ id: `decision:${decision.id}`, at: decision.at, kind: 'assessment', tone: 'info', title: 'Intake decision', detail: clampDetail(reasonText(decision.reason)) }, master, true)
   const end = ticket.ended?.at ?? iso(now)
   for (const assignment of ticket.assignments) {
     const { createdAt, startedAt, endedAt, report, idleAt } = assignment
@@ -243,12 +272,12 @@ export async function ticketTimeline(store: TimelineStore, ticket: Ticket, maste
       const blocked = report.state === 'failed' || report.state === 'blocked'
       if (blocked) span('warn', report.at, endedAt ?? end)
       add({ id: `report:${assignment.id}`, at: report.at, kind: 'report', tone: blocked ? 'warning' : report.state === 'ready' ? 'success' : 'neutral',
-        title: `Lead reported ${report.state}`, detail: report.summary }, lead)
+        title: `Lead reported ${report.state}`, detail: clampDetail(report.summary) }, lead)
     }
-    if (endedAt) add({ id: `assignment-end:${assignment.id}`, at: endedAt, kind: 'assignment', tone: 'neutral', title: 'Assignment ended', detail: assignment.endedReason }, lead)
+    if (endedAt) add({ id: `assignment-end:${assignment.id}`, at: endedAt, kind: 'assignment', tone: 'neutral', title: 'Assignment ended', detail: humanCode(assignment.endedReason) }, lead)
   }
   if (dispatch?.plan) add({ id: `plan:${dispatch.plan.revision}`, at: dispatch.plan.at, kind: 'plan', tone: 'purple', title: 'Team plan',
-    detail: dispatch.plan.steps.map(step => `${step.role}: ${step.task}`).join('\n') }, lead)
+    detail: clampDetail(dispatch.plan.steps.map(step => `${step.role}: ${step.task}`).join('\n')) }, lead)
   for (const { role, spans: turns } of usage) {
     if (role.kind !== 'teammate') continue
     const audit = dispatch?.roster.some(def => def.id === role.roleId && !def.write)
@@ -259,9 +288,9 @@ export async function ticketTimeline(store: TimelineStore, ticket: Ticket, maste
   }
   const refByAgent = new Map(Object.values(dispatch?.agents ?? {}).map(member => [member.agent, rolesBySession.get(sessionId(member.agent))]))
   for (const [index, audit] of (dispatch?.audits ?? []).entries()) add({ id: `audit:${index}`, at: audit.at, kind: 'audit_verdict',
-    tone: audit.passed ? 'success' : 'warning', title: audit.passed ? 'Audit passed' : 'Audit requested changes', detail: audit.problems.join('\n') || undefined }, refByAgent.get(audit.agent))
+    tone: audit.passed ? 'success' : 'warning', title: audit.passed ? 'Audit passed' : 'Audit requested changes', detail: clampDetail(audit.problems.join('\n') || undefined) }, refByAgent.get(audit.agent))
   for (const item of watchdog) add({ id: `watchdog-event:${item.id}`, at: item.at, kind: 'watchdog', tone: item.action === 'on_track' ? 'info' : 'warning',
-    title: `Watchdog ${item.action}`, detail: item.reason }, lead)
+    title: watchdogTitle(item.action), detail: clampDetail(item.reason) }, lead)
   const pull = ticket.execution?.pull
   if (pull) add({ id: `pull:${pull.number}`, at: pull.checkedAt, kind: 'pull', tone: pull.state === 'merged' ? 'success' : 'info',
     title: `Pull request #${pull.number} ${pull.state}`, url: pull.url })
@@ -278,7 +307,7 @@ export async function ticketTimeline(store: TimelineStore, ticket: Ticket, maste
   }
   if (ticket.accepted) add({ id: 'accepted', at: ticket.accepted.at, kind: 'accepted', tone: 'success', title: 'Delivery accepted', detail: ticket.accepted.by })
   if (ticket.ended) add({ id: 'ended', at: ticket.ended.at, kind: 'ended', tone: ['completed', 'merged'].includes(ticket.ended.outcome) ? 'success' : 'neutral',
-    title: `Ticket ${ticket.ended.outcome}`, detail: ticket.ended.reason })
+    title: `Ticket ${ticket.ended.outcome}`, detail: humanCode(ticket.ended.reason) })
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
   const start = Math.min(Date.parse(ticket.createdAt), Date.parse(events[0]?.at ?? ticket.createdAt))
   if (decision) spans.push({ kind: 'prep', start, end: Date.parse(decision.at) })
