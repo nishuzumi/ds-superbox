@@ -237,14 +237,16 @@ function buildTicketTeamActivity(runtime: HttpHost, ticket: Ticket): TicketTeamA
     }
   }
 
-  const journalItems = memory.listJournal({ ticketId: ticket.id, limit: 30 })
-  const identityNames = new Map(agents.listIdentities().map(i => [i.id, i.name]))
-  const distilled: TicketTeamActivitySummary['distilled'] = journalItems
+  const distilledJournal = memory.listJournal({ ticketId: ticket.id, limit: 30 })
     .filter((j): j is typeof j & { action: 'add' | 'revise' } => (j.action === 'add' || j.action === 'revise') && Boolean(j.after?.text))
+  const identityNames = distilledJournal.length > 0
+    ? new Map(agents.listIdentities().map(i => [i.id, i.name]))
+    : undefined
+  const distilled: TicketTeamActivitySummary['distilled'] = distilledJournal
     .map(j => ({
       journalId: j.journalId,
       agentId: j.agentId,
-      agentName: identityNames.get(j.agentId) ?? j.agentId,
+      agentName: identityNames?.get(j.agentId) ?? j.agentId,
       action: j.action,
       text: j.after!.text,
       reason: j.reason,
@@ -415,7 +417,12 @@ export async function createTask(
   return { id, entry }
 }
 
-function classifyTicketForBoard(runtime: HttpHost, view: Snapshot, ticket: Ticket, fallbackRepo?: string): {
+type BoardClassifyOptions = {
+  includeTeamActivity?: boolean
+  environments?: SettingsValue['executor']['environments']
+}
+
+function classifyTicketForBoard(runtime: HttpHost, view: Snapshot, ticket: Ticket, fallbackRepo?: string, options?: BoardClassifyOptions): {
   column: LocalKanbanColumn
   stageKind: LocalStageKind
   detail: LocalTicketDetail
@@ -438,12 +445,13 @@ function classifyTicketForBoard(runtime: HttpHost, view: Snapshot, ticket: Ticke
     stageKind = 'idle'
   }
   const vm = ticket.execution?.ephemeral ? line.vm : line.vm ?? ticket.execution?.environment
-  const envObj = vm ? (runtime.store.settings().executor.environments ?? []).find(e => e.id === vm) : undefined
+  const environments = options?.environments ?? runtime.store.settings().executor.environments ?? []
+  const envObj = vm ? environments.find(e => e.id === vm) : undefined
   const repository = ticket.execution?.repository ?? (envObj ? canonicalRepoOf(envObj) : undefined) ?? fallbackRepo
   const pull = line.pull ?? (ticket.execution?.pull
     ? { number: ticket.execution.pull.number, url: ticket.execution.pull.url, state: ticket.execution.pull.state }
     : undefined)
-  const teamActivity = buildTicketTeamActivity(runtime, ticket)
+  const teamActivity = options?.includeTeamActivity === false ? undefined : buildTicketTeamActivity(runtime, ticket)
   const watchdog = watchdogTicketView(runtime.store, ticket)
   const detail: LocalTicketDetail = {
     id: ticket.id,
@@ -467,17 +475,57 @@ function classifyTicketForBoard(runtime: HttpHost, view: Snapshot, ticket: Ticke
   return { column, stageKind, detail }
 }
 
-function classifyLocalThread(runtime: HttpHost, view: Snapshot, thread: LocalThread, allTickets: readonly Ticket[]) {
-  const matching = allTickets
-    .filter(item => !item.deleted && (
-      item.channels.some(channel => channel.source === LOCAL && (channel.thread === thread.id || channel.address.thread === thread.id || channel.thread === `${LOCAL}:${thread.id}`))
-      || Boolean(runtime.store.triggers?.get?.(item.origin.triggerId)?.threads.some(ref => ref.source === LOCAL && ref.id === thread.id))
-    ))
+function indexTicketsByLocalThread(runtime: HttpHost, allTickets: readonly Ticket[]): Map<string, Ticket[]> {
+  const byThread = new Map<string, Ticket[]>()
+  const add = (threadId: string, ticket: Ticket) => {
+    const list = byThread.get(threadId)
+    if (list) {
+      if (!list.includes(ticket)) list.push(ticket)
+    } else {
+      byThread.set(threadId, [ticket])
+    }
+  }
+  for (const item of allTickets) {
+    if (item.deleted) continue
+    let matchedLocal = false
+    for (const channel of item.channels) {
+      if (channel.source !== LOCAL) continue
+      const raw = channel.thread || channel.address.thread
+      if (!raw) continue
+      const id = raw.startsWith(`${LOCAL}:`) ? raw.slice(LOCAL.length + 1) : raw
+      if (id) {
+        add(id, item)
+        matchedLocal = true
+      }
+    }
+    if (!matchedLocal) {
+      const origin = runtime.store.triggers?.get?.(item.origin.triggerId)
+      for (const ref of origin?.threads ?? []) {
+        if (ref.source === LOCAL && ref.id) add(ref.id, item)
+      }
+    }
+  }
+  return byThread
+}
+
+function classifyLocalThread(
+  runtime: HttpHost,
+  view: Snapshot,
+  thread: LocalThread,
+  allTickets: readonly Ticket[],
+  options?: BoardClassifyOptions & { byLocalThread?: Map<string, Ticket[]> },
+) {
+  const matching = (options?.byLocalThread
+    ? [...(options.byLocalThread.get(thread.id) ?? [])]
+    : allTickets.filter(item => !item.deleted && (
+        item.channels.some(channel => channel.source === LOCAL && (channel.thread === thread.id || channel.address.thread === thread.id || channel.thread === `${LOCAL}:${thread.id}`))
+        || Boolean(runtime.store.triggers?.get?.(item.origin.triggerId)?.threads.some(ref => ref.source === LOCAL && ref.id === thread.id))
+      )))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   const tickets = matching.map(item => ({ id: item.id, ended: item.ended?.outcome ?? null }))
   const latest = matching[0]
   if (latest) {
-    const { column, stageKind, detail } = classifyTicketForBoard(runtime, view, latest, thread.repository)
+    const { column, stageKind, detail } = classifyTicketForBoard(runtime, view, latest, thread.repository, options)
     return { column, stageKind, tickets, latestTicket: detail, latestUpdatedAt: latest.updatedAt }
   }
   const engineThread = runtime.store.threads.get(`${LOCAL}:${thread.id}`)
@@ -1403,13 +1451,17 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
     },
     'DELETE template-sessions/:id': ({ params }) => templateSessionsOf(runtime).remove(params.id),
     'GET tasks/overview': () => {
+      const settings = runtime.store.settings()
+      const environments = settings.executor.environments ?? []
       const allTickets = runtime.store.tickets.list().filter(item => !item.deleted)
+      const byLocalThread = indexTicketsByLocalThread(runtime, allTickets)
       const view = snapshot(views(runtime))
+      const boardOptions: BoardClassifyOptions = { includeTeamActivity: false, environments }
       const coveredTicketIds = new Set<string>()
       const items: TaskOverviewSummary[] = []
 
       for (const thread of summaries(runtime.local.state)) {
-        const info = classifyLocalThread(runtime, view, thread, allTickets)
+        const info = classifyLocalThread(runtime, view, thread, allTickets, { ...boardOptions, byLocalThread })
         for (const t of info.tickets) coveredTicketIds.add(t.id)
         const tk = info.latestTicket
         const updatedAt = info.latestUpdatedAt && info.latestUpdatedAt > thread.updatedAt ? info.latestUpdatedAt : thread.updatedAt
@@ -1437,7 +1489,7 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
       for (const tk of allTickets) {
         if (coveredTicketIds.has(tk.id)) continue
         const source = tk.mandate.actor.source || tk.channels[0]?.source || 'github'
-        const { column, stageKind, detail } = classifyTicketForBoard(runtime, view, tk)
+        const { column, stageKind, detail } = classifyTicketForBoard(runtime, view, tk, undefined, boardOptions)
         items.push({
           key: `ticket:${tk.id}`,
           id: `ticket:${tk.id}`,
@@ -1459,7 +1511,7 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
       items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 
       const sourceSet = new Set<string>()
-      for (const [id, s] of Object.entries(runtime.store.settings().sources ?? {})) {
+      for (const [id, s] of Object.entries(settings.sources ?? {})) {
         if (s?.enabled) sourceSet.add(id)
       }
       if (typeof runtime.local?.config === 'function' && runtime.local.config(LOCAL)) {
