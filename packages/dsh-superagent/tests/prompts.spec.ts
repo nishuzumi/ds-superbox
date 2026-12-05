@@ -158,7 +158,7 @@ it('registers the built-in Source skills, Feishu only with a Feishu bot and X on
     const withX = promptsOf(store).skills(config)
     expect(withX.map(([name]) => name)).toEqual(['feishu', 'github', 'x', 'release'])
     expect(withX[2]![1]).toBe(builtInParts()['skill/x'].text)
-    expect(withX[2]![1]).toContain('280 characters')
+    expect(withX[2]![1]).toContain('280 standard / 4,000 Premium')
 
     const overridden = promptsOf(store).validate({ ...config, overrides: { 'skill/x': { text: 'X, the team way.' } } })
     expect(promptsOf(store).skills(overridden)).toContainEqual(['x', 'X, the team way.'])

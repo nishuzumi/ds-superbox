@@ -46,6 +46,8 @@ export interface SessionsHost {
   workerMemory?(ticket: Ticket): string
   /** The repository (`owner/name` or `default`) a ticket's worker works for, whose supplementary instructions its prompt reads. */
   workerRepository?(ticket: Ticket): string
+  /** Dynamic reply constraints from enabled Sources (for example per-account X character limits). */
+  channelReplyHints?(): string[]
 }
 
 /**
@@ -264,6 +266,10 @@ export class Sessions {
     const ticketId = ticketOfSession(agent.id)
     return ticketId === undefined ? undefined : this.host.store.tickets.get(ticketId)
   }
+  private channelHints(): string {
+    const hints = this.host.channelReplyHints?.().filter(Boolean) ?? []
+    return hints.length ? `\n\n## Channel reply limits\n${hints.map(hint => `- ${hint}`).join('\n')}` : ''
+  }
   /** Composes the ACP lead's system prompt with the ticket mandate and frozen worker memory. */
   workerSystem(ticket: Ticket): string {
     const version = this.host.prompts.current()
@@ -274,7 +280,7 @@ export class Sessions {
       frozen = this.host.workerMemory?.(ticket) ?? ''
       this.frozenMemories.set(sid, frozen)
     }
-    return `[dsh-superagent prompt revision ${version.revision}]\n${composed.replace(WORKFLOW_LINE, BOX_TEAM_LINE)}\n${mandateInstructions(ticket.mandate)}${this.speculativeInstructions(ticket)}${frozen ? `\n\n${frozen}` : ''}`
+    return `[dsh-superagent prompt revision ${version.revision}]\n${composed.replace(WORKFLOW_LINE, BOX_TEAM_LINE)}\n${mandateInstructions(ticket.mandate)}${this.speculativeInstructions(ticket)}${frozen ? `\n\n${frozen}` : ''}${this.channelHints()}`
   }
   private async decorate(agent: Agent): Promise<void> {
     if (this.bindings.has(agent)) return
@@ -301,7 +307,7 @@ export class Sessions {
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined,
         !master && current ? host.workerRepository?.(current) : undefined)
       const text = team ? composed.replace(WORKFLOW_LINE, TEAM_LINE) : composed
-      return `[dsh-superagent prompt revision ${version.revision}]\n${text}\n${current ? mandateInstructions(current.mandate) + this.speculativeInstructions(current) : ''}${frozen ? `\n\n${frozen}` : ''}`
+      return `[dsh-superagent prompt revision ${version.revision}]\n${text}\n${current ? mandateInstructions(current.mandate) + this.speculativeInstructions(current) : ''}${frozen ? `\n\n${frozen}` : ''}${this.channelHints()}`
     }, ...(master ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {

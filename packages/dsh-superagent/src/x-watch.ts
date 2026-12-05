@@ -6,7 +6,7 @@ import { XCliError } from './sources/x-cli.ts'
 import { health, sourceContext, type SourceContext } from './sources/host.ts'
 import type { ContextMessage, SourceKind } from './sources/kind.ts'
 import { pause } from './sources/poll.ts'
-import { normalizeHandle, pollX, runnerFor, tweetUrl, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xProviders, xReplies, type XConfig, type XReplies } from './sources/x.ts'
+import { checkXReplyLength, normalizeHandle, pollX, runnerFor, tweetUrl, xAccount, xAccountKey, XAllowedId, XConfigSchema, X_SOURCE, xDraftServices, xNewsLiquidStatus, xNewsLiquidTarget, xProviders, xReplies, xReplyLimitHint, type XConfig, type XReplies } from './sources/x.ts'
 
 const CONTEXT = record<{ id: string; at: number; messages: ContextMessage[]; newsliquid?: { ref: string; baseUrl: string } }[]>('x-thread-context')
 
@@ -83,6 +83,12 @@ export function xKind(context: () => SourceContext, replies: () => XReplies): So
     },
     channel: {
       allowed: (address, config) => Boolean(address.authorHandle) && !config.blockedHandles.some(item => normalizeHandle(item.id) === normalizeHandle(address.authorHandle!)),
+      validate: (message, config) => {
+        if (message.kind === 'reply' || message.kind === 'acknowledgement') {
+          checkXReplyLength(message.text, xAccount(context()?.state.get(xAccountKey), config))
+        }
+      },
+      replyHint: config => xReplyLimitHint(xAccount(context()?.state.get(xAccountKey), config)),
       send: (_host, message) => replies().outbound(message),
       link: address => ({ url: address.authorHandle && address.replyToTweetId ? tweetUrl(address.authorHandle, address.replyToTweetId) : '', label: { zh: 'X 推文', en: 'X post' } }),
     },

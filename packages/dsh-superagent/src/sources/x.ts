@@ -420,6 +420,30 @@ export class XDraftError extends Error {
 const X_URL_RE = /https?:\/\/[^\s<>()[\]"'`]*[^\s<>()[\]"'`.,;:!?]/g
 export { xTextLength }
 
+type XReplyAccount = Pick<XAccountProfile, 'handle' | 'isBlueVerified' | 'maxReplyLength'>
+
+export function checkXReplyLength(input: string, account?: XReplyAccount): void {
+  const text = input.trim()
+  if (!text) throw new XDraftError(400, 'X reply text is empty')
+  const maxLength = account?.maxReplyLength ?? 280
+  const length = xTextLength(text)
+  if (length <= maxLength) return
+  const label = account ? `@${account.handle} (${account.isBlueVerified ? 'Premium' : 'standard'})` : 'active X account (standard)'
+  throw new XDraftError(
+    400,
+    `X reply is ${length} weighted characters; maximum is ${maxLength} (~${Math.floor(maxLength / 2)} Chinese characters) for ${label}. Rewrite shorter and retry.`,
+  )
+}
+
+export function xReplyLimitHint(account?: XReplyAccount): string {
+  const maxLength = account?.maxReplyLength ?? 280
+  const chinese = Math.floor(maxLength / 2)
+  const who = account
+    ? `@${account.handle} (${account.isBlueVerified ? 'Premium' : 'standard'})`
+    : 'unverified account (default standard limit until verified)'
+  return `X public reply limit for ${who}: at most ${maxLength} weighted characters (~${chinese} Chinese characters; ASCII counts as 1, CJK/emoji as 2). Over-limit replies or acknowledgements are rejected.`
+}
+
 export function truncateXReply(input: string, maxLength = 280): string {
   const text = input.trim()
   if (xTextLength(text) <= maxLength) return text
@@ -507,9 +531,9 @@ export function xReplies(ctx: SourceContext, allowed: (channel: ChannelRef) => b
       const config = ctx.config<XConfig>(X_SOURCE)
       if (!config || !target({ source: X_SOURCE, thread: draft.threadKey, address: { conversationId: draft.conversationId,
         replyToTweetId: draft.replyToTweetId, authorHandle: draft.authorHandle } })) throw new XDraftError(409, 'X reply target is unavailable')
-      const maxLength = xAccount(state.get(xAccountKey), config)?.maxReplyLength ?? 280
+      const account = xAccount(state.get(xAccountKey), config)
       const text = (edit ?? draft.text).trim()
-      if (xTextLength(text) > maxLength) throw new XDraftError(400, `X reply exceeds the ${maxLength}-character limit`)
+      checkXReplyLength(text, account)
       try {
         const url = await deliver(id, draft.replyToTweetId, text, config)
         const { error: _error, ...prior } = draft

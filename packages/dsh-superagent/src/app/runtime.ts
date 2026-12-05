@@ -270,6 +270,7 @@ export class Runtime extends Service implements SourceHost {
         orchestratorMemory: () => memory.composeForOrchestrator(),
         workerMemory: ticket => memory.composeForWorker(agents.ticketRepository(ticket)),
         workerRepository: ticket => agents.ticketRepository(ticket),
+        channelReplyHints: () => sources.channelHints(),
         closing: () => this.closing(), environment, dispatch,
         tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket, agent) : mainTools(this.toolHost, agent) })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }

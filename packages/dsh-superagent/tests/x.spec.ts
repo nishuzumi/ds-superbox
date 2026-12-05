@@ -10,7 +10,7 @@ import type { Family, Key } from '../src/kv.ts'
 import { sourcePollRunsKey, sourceRequestLogsKey, type Health, type SourceContext, type SourcePollStream } from '../src/sources/host.ts'
 import { XCliError, xRunner, type XRunner, type XTweet } from '../src/sources/x-cli.ts'
 import { isAllowedNewsLiquidBaseUrl, xNewsLiquidClient } from '../src/sources/x-newsliquid.ts'
-import { compileXSearchQuery, extractXCookies, matchMentionInText, pollX, runnerFor, truncateXReply, X_SEARCH_INTERVAL_MS, XConfigSchema, xAccountKey, xDraftServices, xMentionTargets, xProviders, xReplies, xTextLength } from '../src/sources/x.ts'
+import { checkXReplyLength, compileXSearchQuery, extractXCookies, matchMentionInText, pollX, runnerFor, truncateXReply, X_SEARCH_INTERVAL_MS, XConfigSchema, xAccountKey, xDraftServices, xMentionTargets, xProviders, xReplies, xReplyLimitHint, xTextLength } from '../src/sources/x.ts'
 import { apply as applyX, xKind } from '../src/x-watch.ts'
 
 afterEach(() => {
@@ -920,4 +920,47 @@ it('filters the Cookie login account while accepting posts by another monitored 
   expect([...triggers.keys()]).toEqual(['x:2'])
   expect(ctx.state.get(xAccountKey)?.account.handle).toBe('SuperBoxAgent')
   expect(ctx.state.get(sourcePollRunsKey('x'))?.[0]).toMatchObject({ fetched: 2, accepted: 1, excluded: { self: 1 } })
+})
+
+it('validates X reply length and builds dynamic prompt hints per logged-in account tier', () => {
+  const standard = { handle: 'SuperBoxAgent', userId: '11', isBlueVerified: false, maxReplyLength: 280 as const, checkedAt: '2026-12-06T00:00:00Z' }
+  const premium = { handle: 'SuperBoxPro', userId: '22', isBlueVerified: true, maxReplyLength: 4000 as const, checkedAt: '2026-12-06T00:00:00Z' }
+
+  expect(() => checkXReplyLength('   \n\t  ', standard)).toThrow('X reply text is empty')
+  expect(() => checkXReplyLength('中'.repeat(140), standard)).not.toThrow()
+  expect(() => checkXReplyLength('中'.repeat(141), standard)).toThrow(
+    /282 weighted characters; maximum is 280 \(~140 Chinese characters\) for @SuperBoxAgent \(standard\)/,
+  )
+  expect(() => checkXReplyLength('中'.repeat(141), undefined)).toThrow(/maximum is 280.*standard/)
+  expect(() => checkXReplyLength('中'.repeat(2000), premium)).not.toThrow()
+  expect(() => checkXReplyLength('中'.repeat(2001), premium)).toThrow(
+    /4002 weighted characters; maximum is 4000 \(~2000 Chinese characters\) for @SuperBoxPro \(Premium\)/,
+  )
+
+  expect(xReplyLimitHint(standard)).toContain('@SuperBoxAgent (standard): at most 280 weighted characters (~140 Chinese characters')
+  expect(xReplyLimitHint(premium)).toContain('@SuperBoxPro (Premium): at most 4000 weighted characters (~2000 Chinese characters')
+  expect(xReplyLimitHint(undefined)).toContain('at most 280 weighted characters (~140 Chinese characters')
+
+  const { ctx, config } = fixture()
+  const settings = SettingsSchema.parse({ sources: { x: { enabled: false, config } } })
+  const registry = new SourceRegistry(() => settings)
+  const replies = xReplies(ctx, () => true)
+  registry.register(xKind(() => ctx, () => replies))
+  expect(registry.channelHints()).toEqual([])
+
+  settings.sources.x = { enabled: true, config }
+  expect(registry.channelHints()).toEqual([xReplyLimitHint(undefined)])
+
+  ctx.state.set(xAccountKey, { refs: { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }, account: standard })
+  expect(registry.channelHints()).toEqual([xReplyLimitHint(standard)])
+
+  const channel: ChannelRef = { source: 'x', thread: 'x:1', address: { conversationId: '1', replyToTweetId: '1', authorHandle: 'alice' } }
+  expect(() => registry.validateOutbound({ channel, kind: 'reply', text: '中'.repeat(141) })).toThrow(/@SuperBoxAgent \(standard\)/)
+  expect(() => registry.validateOutbound({ channel, kind: 'acknowledgement', text: 'A'.repeat(281) })).toThrow(/281 weighted characters/)
+  expect(() => registry.validateOutbound({ channel, kind: 'notice', text: 'A'.repeat(500) })).not.toThrow()
+
+  ctx.state.set(xAccountKey, { refs: { authTokenRef: config.authTokenRef, ct0Ref: config.ct0Ref }, account: premium })
+  expect(registry.channelHints()).toEqual([xReplyLimitHint(premium)])
+  expect(() => registry.validateOutbound({ channel, kind: 'reply', text: '中'.repeat(500) })).not.toThrow()
+  expect(() => registry.validateOutbound({ channel, kind: 'reply', text: '中'.repeat(2001) })).toThrow(/@SuperBoxPro \(Premium\)/)
 })

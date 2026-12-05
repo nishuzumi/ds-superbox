@@ -46,6 +46,10 @@ export type ChannelLinks = Partial<Pick<Deployment, 'repository' | 'repositories
 export interface SourceChannel<C> {
   /** Whether a reply may still go to `address`; without it, every address may receive replies. */
   allowed?(address: Record<string, string>, config: C): boolean
+  /** Validates an outbound message before enqueuing it (for example per-account length limits). */
+  validate?(message: Pick<OutboundMessage, 'text' | 'kind' | 'channel'>, config: C): void
+  /** Concise channel reply constraint rendered dynamically into active session prompts while this Source is enabled. */
+  replyHint?(config: C): string | undefined
   /**
    * Sends a message idempotently by ID; returns `'gone'` when the target conversation no longer accepts replies.
    * @throws when delivery failed but may succeed on a later retry.

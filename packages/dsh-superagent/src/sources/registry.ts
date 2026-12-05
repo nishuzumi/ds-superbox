@@ -78,6 +78,23 @@ export class SourceRegistry implements SourceScope {
     const instance = this.resolve(kind, settings.sources[channel.source])
     return instance.enabled && (kind.channel?.allowed?.(channel.address, instance.config) ?? true)
   }
+  /** Runs the target Source's synchronous pre-enqueue message validation, when defined. */
+  validateOutbound(message: Pick<OutboundMessage, 'text' | 'kind' | 'channel'>, settings = this.settings()): void {
+    const kind = this.kinds.get(message.channel.source)
+    if (!kind?.channel?.validate) return
+    const instance = this.resolve(kind, settings.sources[message.channel.source])
+    kind.channel.validate(message, instance.config)
+  }
+  /** Dynamic reply constraints from every enabled installed Source, rendered into active session prompts. */
+  channelHints(settings = this.settings()): string[] {
+    return [...this.kinds.values()].sort((a, b) => a.kind.localeCompare(b.kind)).flatMap(kind => {
+      if (!kind.channel?.replyHint) return []
+      const instance = this.resolve(kind, settings.sources[kind.kind])
+      if (!instance.enabled) return []
+      const hint = kind.channel.replyHint(instance.config)
+      return hint ? [hint] : []
+    })
+  }
   /** Environment variable declarations for every installed kind, whether enabled or disabled. */
   declarations(): { kind: string; variables: readonly VariableSpec[] }[] {
     return [...this.kinds.values()].sort((a, b) => a.kind.localeCompare(b.kind)).flatMap(kind => kind.environment ? [{ kind: kind.kind, variables: kind.environment.variables }] : [])

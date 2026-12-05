@@ -10,7 +10,7 @@ import type { Store } from './store.ts'
 export interface OutboxHost {
   readonly store: Pick<Store, 'atomic' | 'receipts'>
   readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
-  readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'>
+  readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'> & Partial<Pick<SourceRegistry, 'validateOutbound'>>
   readonly commands: Commands
   paused(): boolean
   repository?(message: OutboundMessage): string | undefined
@@ -28,10 +28,14 @@ export class Outbox implements OutboxPort {
   }
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {
-    // Validate IM reply length here; acknowledgements are already validated when decided.
-    if (message.kind === 'reply' && message.channel.source === 'feishu') checkedImText(message.text)
     const { store, effects } = this.host
-    store.atomic(() => { if (store.receipts.add(message)) effects.enqueue('reply', message.id, {}) })
+    store.atomic(() => {
+      if (store.receipts.get(message.id)) return
+      // Validate IM reply length here; acknowledgements are already validated when decided.
+      if (message.kind === 'reply' && message.channel.source === 'feishu') checkedImText(message.text)
+      this.host.sources.validateOutbound?.(message)
+      if (store.receipts.add(message)) effects.enqueue('reply', message.id, {})
+    })
   }
   status(id: string): ReplyStatus | undefined { return this.host.store.receipts.get(id)?.status }
   withdraw(id: string): void {

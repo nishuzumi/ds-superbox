@@ -60,3 +60,48 @@ it('delivers only redacted text to an external source', async () => {
   expect(redactOutbound).toHaveBeenCalledWith(text, 'acme/widgets')
   expect(send).toHaveBeenCalledExactlyOnceWith({ ...receipt, text: 'value=[redacted]' }, h.runtime.commands)
 })
+
+it('rejects outbound messages that fail source pre-enqueue validation without saving a receipt', () => {
+  let limit = 10
+  const probe: SourceKind<Record<string, never>> = {
+    kind: 'limited',
+    title: { zh: '限长', en: 'Limited' },
+    description: { zh: '', en: '' },
+    health: [],
+    schema: z.object({}).strict(),
+    fields: [],
+    channel: {
+      validate: message => {
+        if ((message.kind === 'reply' || message.kind === 'acknowledgement') && message.text.length > limit) {
+          throw new Error(`Reply exceeds ${limit} characters`)
+        }
+      },
+      replyHint: () => `Limited channel: at most ${limit} characters.`,
+      send: async () => 'sent',
+      link: () => ({ url: '', label: { zh: '限长', en: 'Limited' } }),
+    },
+  }
+  h.runtime.sources.register(probe)
+  expect(h.runtime.sources.channelHints()).toEqual(['Limited channel: at most 10 characters.'])
+  const channel = { source: 'limited', thread: 'limited:1', address: {} }
+  expect(() => h.runtime.outbox.send({ id: 'too-long-reply', channel, text: '12345678901', kind: 'reply' })).toThrow('Reply exceeds 10 characters')
+  expect(h.runtime.outbox.status('too-long-reply')).toBeUndefined()
+  expect(() => h.runtime.outbox.send({ id: 'too-long-ack', channel, text: '12345678901', kind: 'acknowledgement' })).toThrow('Reply exceeds 10 characters')
+  expect(h.runtime.outbox.status('too-long-ack')).toBeUndefined()
+  h.runtime.outbox.send({ id: 'ok-notice', channel, text: '12345678901', kind: 'notice' })
+  expect(h.runtime.outbox.status('ok-notice')).toBe('pending')
+  h.runtime.outbox.send({ id: 'ok-reply', channel, text: '1234567890', kind: 'reply' })
+  expect(h.runtime.outbox.status('ok-reply')).toBe('pending')
+  // Duplicate retries of an already-recorded message stay idempotent even if the live limit drops later.
+  limit = 5
+  expect(() => h.runtime.outbox.send({ id: 'ok-reply', channel, text: '1234567890', kind: 'reply' })).not.toThrow()
+  expect(h.runtime.outbox.status('ok-reply')).toBe('pending')
+  limit = 10
+
+  const trigger = feishu('2', 'check limits')
+  h.runtime.engine.receive(trigger)
+  const ticket = h.runtime.engine.decide(trigger.id, { kind: 'accept', title: 'Check limits', name: 'check-limits', scope: 'check limits', reason: 'explicit' }).ticketId!
+  expect(h.runtime.sessions.workerSystem(h.runtime.store.tickets.get(ticket)!)).toContain(
+    '## Channel reply limits\n- Limited channel: at most 10 characters.',
+  )
+})

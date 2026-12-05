@@ -249,7 +249,7 @@ When receiving mentions, set `mentionHandles` to up to 16 X handles. Entries can
 
 `replyMode` defaults to `draft`. Owners can list drafts using `GET /orchestrator/api/x/drafts`, optionally filtered by `threadKey`, `ticketId` and `status`. Send with `POST /orchestrator/api/x/drafts/:id/send` and an optional `{"text":"..."}` body, or discard with `POST /orchestrator/api/x/drafts/:id/discard`. Both actions return the draft with its current status. `GET /orchestrator/api/state` exposes `pendingXDraftCount`.
 
-The reply limit is 280 weighted characters, or 4,000 when the account check confirms X Premium. `GET /orchestrator/api/state` includes `xMaxReplyLength` after a successful account check. Generated replies are trimmed to the detected limit. Sending a draft over the current limit returns `400`. Replies of either length are sent through `twitter reply --json`.
+The reply limit is 280 weighted characters, or 4,000 when the account check confirms X Premium. `GET /orchestrator/api/state` includes `xMaxReplyLength` after a successful account check, and active session prompts include the current account's limit dynamically. Over-limit replies and acknowledgements are rejected synchronously before entering the outbox (with delivery-time truncation retained only as a fallback). Sending a draft over the current limit returns `400`. Replies of either length are sent through `twitter reply --json`.
 
 `replyMode: auto` allows the outbox to send directly to a recorded tweet. Sending limits apply in both modes, with a 30-second minimum interval and `maxRepliesPerHour` defaulting to `10`.
 
