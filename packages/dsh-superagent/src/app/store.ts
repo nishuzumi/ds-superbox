@@ -47,6 +47,7 @@ export const SCHEMA_VERSION = 11
  */
 export class Store implements Repositories {
   readonly db: DatabaseSync
+  onTicketSave?: (ticket: Ticket, previous: Ticket | undefined) => void
   /**
    * Opens or creates the SQLite database at `path`.
    * @param report - Receives errors thrown by `afterCommit` callbacks without failing the committed transaction.
@@ -221,7 +222,15 @@ export class Store implements Repositories {
   }
   readonly tickets = {
     get: (id: string): Ticket | undefined => { const row = this.db.prepare('SELECT value FROM ticket WHERE id=?').get(id); return row ? JSON.parse(String(row.value)) as Ticket : undefined },
-    save: (ticket: Ticket): void => { this.db.prepare('INSERT INTO ticket VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(ticket.id, JSON.stringify(ticket)) },
+    save: (ticket: Ticket): void => {
+      const notify = this.onTicketSave
+      const previous = notify ? this.tickets.get(ticket.id) : undefined
+      this.db.prepare('INSERT INTO ticket VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(ticket.id, JSON.stringify(ticket))
+      if (notify) this.afterCommit(() => {
+        const committed = this.tickets.get(ticket.id)
+        if (committed) notify(committed, previous)
+      })
+    },
     /** Newest first. */
     list: (): Ticket[] => this.values('SELECT value FROM ticket ORDER BY rowid DESC'),
     /** Newest first. */

@@ -52,6 +52,7 @@ import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { readTimelineSession, ticketTimeline } from './views/timeline.ts'
+import { ownerNotifyTestSchema, ownerNotifyUpdateSchema, type OwnerNotify } from './owner-notify.ts'
 import type { TemplateSessions } from './template-sessions.ts'
 
 const CreateAgentBody = z.object({
@@ -109,6 +110,7 @@ export interface HttpHost {
   readonly templateSessions?: TemplateSessions
   /** Host credential store adapter for write-only Source secrets (e.g. Telegram Bot Token, GitHub Token). */
   readonly credentials: CredentialStore
+  readonly ownerNotify: OwnerNotify
   /** Subprocess runner for fallback custom GitHub CLI repository queries. */
   readonly commands?: Pick<Commands, 'gh'> & Partial<Pick<Commands, 'withSignal'>>
   readonly githubWebhook: Pick<GithubWebhookManager, 'handleHttp' | 'status' | 'syncRepos' | 'rotateSecret'>
@@ -989,6 +991,9 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
     'GET search': ({ query }) => search(views(runtime), query.q ?? '', runtime.sourceLinks),
     'GET sources': () => sourcesStatus(views(runtime), runtime.health, setupState(runtime)),
     'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),
+    'GET notifications': () => runtime.ownerNotify.get(),
+    'PUT notifications': async ({ body }) => runtime.ownerNotify.put(ownerNotifyUpdateSchema.parse(await body())),
+    'POST notifications/test': async ({ body }) => runtime.ownerNotify.test(ownerNotifyTestSchema.parse(await body())),
     'GET credentials/x': xCredentials.get,
     'PUT credentials/x': async ({ body }) => {
       const input = XCredentialsInput.safeParse(await body(131072))
@@ -1609,7 +1614,8 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
       const memoryAdmin = (req.method === 'POST' || req.method === 'DELETE')
         && /^\/orchestrator\/api\/agents\/[^/]+\/memory\/(reflect|observations(?:\/|$))/.test(url.pathname)
       const teamAdmin = req.method === 'PUT' && /^\/orchestrator\/api\/agents\/[^/]*\/team$/.test(url.pathname)
-      const refused = service || speculativeWrite || vmAdminWrite || webhookAdmin || tunnelAdmin || xDraftAdmin || xCredentialAdmin || memoryAdmin || teamAdmin ? ownerRejection(service, req) : undefined
+      const notificationAdmin = /^\/orchestrator\/api\/notifications(?:\/|$)/.test(url.pathname)
+      const refused = service || speculativeWrite || vmAdminWrite || webhookAdmin || tunnelAdmin || xDraftAdmin || xCredentialAdmin || memoryAdmin || teamAdmin || notificationAdmin ? ownerRejection(service, req) : undefined
       if (refused !== undefined) { json(res, refused, { error: refused === 403 ? 'Owner access required' : 'Authentication required' }); return }
       try {
         await runtime.ready

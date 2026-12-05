@@ -395,7 +395,8 @@ interface GithubCredentialApi {
   'PUT credentials/github': { body: { token: string }; response: { ok: true; ref: string; configured: true; restarting: boolean } }
   'DELETE credentials/github': { response: { ok: true; ref: string; configured: false; restarting: boolean } }
 }
-type FullApi = Omit<Api, keyof GithubCredentialApi> & GithubCredentialApi
+// Notification routes have their own integration fixture against the real runtime.
+type FullApi = Omit<Api, keyof GithubCredentialApi | 'GET notifications' | 'PUT notifications' | 'POST notifications/test'> & GithubCredentialApi
 type FullRouteParams<K extends keyof FullApi> = K extends keyof Api ? RouteParams<K> : unknown
 type Query<K extends keyof FullApi> = FullApi[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
 type Body<K extends keyof FullApi> = 'body' extends keyof FullApi[K] ? FullApi[K] extends { body?: infer B } ? B : undefined : undefined

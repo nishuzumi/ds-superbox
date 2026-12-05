@@ -63,6 +63,7 @@ import { ExperienceDistiller } from './memory-distill.ts'
 import { WatchdogJudge } from './watchdog-judge.ts'
 import { resolveUtilityModel, streamSingleTurnText } from './role-models.ts'
 import { redactWatchdogText } from './watchdog.ts'
+import { OwnerNotify, ownerNotifyTicketAction } from './owner-notify.ts'
 import { changeSize } from './size-gate.ts'
 import { treeDigest } from './review-gate.ts'
 import { RemoteEnvironments } from '../executor/environments.ts'
@@ -108,6 +109,7 @@ export class Runtime extends Service implements SourceHost {
   readonly sources: SourceRegistry
   readonly commands: Commands
   readonly credentials: CredentialStore
+  private readonly ownerNotify: OwnerNotify
   readonly sessions: Sessions
   readonly settings: Settings
   readonly githubWebhook: GithubWebhookManager
@@ -169,6 +171,9 @@ export class Runtime extends Service implements SourceHost {
         githubConfigured: () => setup.configured() && githubConfigured(setup.deployment),
         wakeSource: id => { webhookWakes.emit(id) } })
       const board = this.board
+      const ownerNotify = this.ownerNotify = new OwnerNotify(store, credentials)
+      store.onTicketSave = (ticket, previous) => ownerNotify.ticket(ticket, ownerNotifyTicketAction(previous))
+      board.onChange = (name, item, previous) => ownerNotify.health(name, item, previous)
       const effects = this.effects = new Effects(store, board)
       const sources = this.sources = new SourceRegistry(() => store.settings(), board, kind => {
         effects.kick()
@@ -1142,6 +1147,7 @@ export class Runtime extends Service implements SourceHost {
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, credentials, commands,
       agents, memory, distiller: this.distiller,
       githubWebhook: this.githubWebhook,
+      ownerNotify: this.ownerNotify,
       get vmHost() { return runtime.vmHostOf() },
       get templateSessions() { return runtime.templateSessionsOf() },
       get deployment() { return setup.deployment },

@@ -388,10 +388,12 @@ Minimal ACP profiles use `danger-full-access` and `never` for DSH sandbox mode a
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/github-webhook.ts` | Signed delivery admission, GitHub poll wakeups, isolated Cloudflare Quick Tunnel lifecycle, and repository hook synchronization |
+| `src/app/owner-notify.ts` | Owner-only Bark and Webhook settings, write-only credentials, and bounded delivery of actionable ticket and health transitions |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
 | `src/app/views/records.ts` | The rows the views share: Triggers, Tickets, Threads, Decisions and Channel links, and `ownersOf`, the owners of follow-ups as one request reads them |
 | `src/app/views/tickets.ts` | The Ticket lists by stage, a Ticket's page, the Mandate basis facts and the Executor's load |
+| `src/app/views/timeline.ts` | Builds the ticket timeline from stored records and worker session events |
 | `src/app/views/threads.ts` | The Thread lists, a Thread's timeline, the search and the Decision list |
 | `src/app/views/sources.ts` | The Source status: each Source instance's state, its last day's counts, and what it filtered and dropped in that day |
 | `src/app/views/settings.ts` | The settings page's view: each block with its revision, each Source's settings with its kind's form, and the execution environment |
@@ -540,6 +542,7 @@ The hub coalesces startup, model settings and credential changes into a runtime 
 | `tests/http.spec.ts` | The same-origin and loopback checks, the status of each kind of failure, the body limit, path parameters and queries |
 | `tests/settings.spec.ts` | Settings saves that race a model or account check, a Policy sync that a save outran, and the refusals of the pause, a sync and a block |
 | `tests/views.spec.ts` | What the management views derive from the Store, such as the Thread a dropped message belongs to |
+| `tests/owner-notify.spec.ts` | Owner notification HTTP access, credential storage and masking, Bark and Webhook delivery, cooldowns, rate limits, quiet hours, and recovery |
 | `tests/overview-guide.spec.ts` | First-run Setup Guide readiness aggregation in `overview()` and `GET overview` (model/source/VM states, local-only mode, Truebot fallback) |
 | `tests/web-search.spec.ts` | Native search request and response formats, live route changes, protocol fallback, cancellation and provider errors |
 | `tests/timeline.spec.ts` | A Thread's pages and a Trigger's neighbours by time and then id, with every received Trigger's time in one form |
