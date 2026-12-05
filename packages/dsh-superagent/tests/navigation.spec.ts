@@ -56,7 +56,8 @@ it('reads each page a tab remembered with the parameters it takes, and leaves ou
     .toEqual({ page: 'trigger', id: 'github:1', query: { trigger: 'e1' } })
   expect(parseRoute({ page: 'eval', query: { filter: 'stop', window: '7d' } })).toEqual({ page: 'eval', query: { filter: 'stop' } })
   expect(parseRoute({ page: 'execution', id: 5, query: { filter: 'idle' } })).toEqual({ page: 'execution', query: { filter: 'idle' } })
-  expect(parseRoute({ page: 'settings', query: { group: 'policy', source: 'feishu' } })).toEqual({ page: 'settings', query: { group: 'eval' } })
+  expect(parseRoute({ page: 'settings', query: { group: 'policy', source: 'feishu', unknown: 'drop' } }))
+    .toEqual({ page: 'settings', query: { group: 'eval', source: 'feishu' } })
   // Sources left Settings: a stored Settings › Sources route opens the top-bar Source page, at the Source it named.
   expect(parseRoute({ page: 'settings', query: { group: 'source', source: 'github' } })).toEqual({ page: 'source', id: 'github' })
   expect(parseRoute({ page: 'settings', query: { group: 'source' } })).toEqual({ page: 'source' })
