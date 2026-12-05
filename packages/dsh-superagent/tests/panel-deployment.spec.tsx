@@ -46,7 +46,7 @@ it('keeps a refused Deployment change as a draft, and shows the settings read-on
   await remount()
   expect(text()).toContain('这个 DSH 版本不提供配置表单')
   expect(field<HTMLInputElement>(zh.deploymentPromptMaxChars)).toMatchObject({ disabled: true, value: '100000' })
-  expect(all('button').some(button => button.textContent === '保存')).toBe(false)
+  expect(all('form.dt-form button').some(button => button.textContent === '保存')).toBe(false)
 })
 
 it('merges a Deployment draft into the values another page saved meanwhile, and writes only what it changed', async () => {

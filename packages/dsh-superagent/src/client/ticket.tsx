@@ -10,6 +10,7 @@ import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
 import { shortTemplate } from './source.tsx'
+import { TicketTimeline } from './ticket-timeline.tsx'
 import { VmMirrorLink } from './vm-session.tsx'
 import { XDraftList } from './x-drafts.tsx'
 import { actorName, cleanTitle, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
@@ -266,6 +267,7 @@ export function TicketPage({ id }: { id: string }) {
         context={thread.context} />)}</ul>
     </Section>}
     <div className="dt-details">
+      <TicketTimeline ticketId={data.id} sessions={!data.vm && !data.vmEphemeral} />
       {data.teamActivity && <TicketTeamDetails activity={data.teamActivity} />}
       {data.watchdog?.events.length ? <Details icon="alert" title={t('watchdogRecords', { count: data.watchdog.events.length })}>
         <WatchdogRecords events={data.watchdog.events} /></Details> : null}

@@ -6,6 +6,7 @@ import { ExecutionSettings } from './execution.tsx'
 import { usePanel } from './provider.tsx'
 import { SETTINGS_GROUPS, settingsRoute, type SettingsGroup } from './route.ts'
 import { SettingsProvider } from './settings-kit.tsx'
+import { OwnerNotifyCard } from './owner-notify.tsx'
 import { TunnelsSettings } from './tunnels.tsx'
 
 const STAGE_GROUPS: readonly SettingsGroup[] = ['eval', 'execution']
@@ -17,7 +18,7 @@ export function SettingsPage({ group, query, state, deploymentForm }: {
     switch (group) {
       case 'eval': return <SettingsProvider><EvalSettings version={query.version} source={query.source} /></SettingsProvider>
       case 'execution': return <SettingsProvider><ExecutionSettings /></SettingsProvider>
-      case 'deployment': return <DeploymentPage setup={state.setup} form={deploymentForm} />
+      case 'deployment': return <><DeploymentPage setup={state.setup} form={deploymentForm} /><OwnerNotifyCard /></>
       case 'tunnels': return <TunnelsSettings />
     }
   })()

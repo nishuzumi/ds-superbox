@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { z } from 'zod'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { AgentIdentityView, AgentMemoryView, Api, ApiResponse, GithubRepositoryOption, GithubWebhookStatusView, RouteParams, TaskOverviewPage, TaskOverviewSummary, TunnelsView, XDraft } from '../../src/app/api.ts'
-import type { XAccountProfile, XCredentialView } from '../../src/app/api.ts'
+import type { OwnerNotifyResult, OwnerNotifyUpdate, OwnerNotifyView, TicketTimelineView, XAccountProfile, XCredentialView } from '../../src/app/api.ts'
 import { SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInPart, builtInParts, composePrompt, composeSkill, defaultPrompts,
   environmentSection, policySection, promptParts } from '../../src/app/prompts.ts'
 import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, SourceStatusRow, SourceView, StateView, ThreadPageView,
@@ -149,6 +149,12 @@ export interface PanelServer {
   xSendRefusal?: { status: 409 | 429; error: string }
   /** Refusal the next `PUT credentials/x/newsliquid` answers with (e.g. the upstream verification failing), then cleared. */
   xNewsLiquidRefusal?: { status: 400 | 502; error: string }
+  /** `GET notifications` state; credentials kept in clear here so `PUT` can mask them like the runtime does. */
+  ownerNotify: { view: OwnerNotifyView; barkKey?: string; webhookToken?: string }
+  /** `POST notifications/test` answer. */
+  notifyResult: OwnerNotifyResult
+  /** `GET tickets/:id/timeline` answers per ticket id; an empty timeline when unset. */
+  timelines: Record<string, TicketTimelineView>
 }
 export let server: PanelServer
 
@@ -321,7 +327,11 @@ function initial(): PanelServer {
     en: 'Feishu message' } }
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
-    kinds: [...KINDS], xDrafts: [], telegramCredentials: {}, githubCredentials: {}, githubRepositories: [], vmCounts: {},
+    kinds: [...KINDS], xDrafts: [], telegramCredentials: {}, githubCredentials: {}, githubRepositories: [], vmCounts: {}, timelines: {},
+    ownerNotify: { view: { enabled: false, panelUrl: '', quietHours: { enabled: false, start: '23:00', end: '08:00' },
+      bark: { enabled: true, serverUrl: 'https://api.day.app', keyRef: 'BARK_DEVICE_KEY', keyConfigured: false },
+      webhook: { enabled: false, url: '', tokenRef: 'OWNER_WEBHOOK_TOKEN', tokenConfigured: false } } },
+    notifyResult: { ok: true, status: 200, durationMs: 120 },
     health: {}, down: false, pending: 0, opened: [], openedVms: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
       accounts: { repository: 'acme/widgets', repositories: ['acme/widgets'], agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
@@ -395,8 +405,25 @@ interface GithubCredentialApi {
   'PUT credentials/github': { body: { token: string }; response: { ok: true; ref: string; configured: true; restarting: boolean } }
   'DELETE credentials/github': { response: { ok: true; ref: string; configured: false; restarting: boolean } }
 }
-// Notification routes have their own integration fixture against the real runtime.
-type FullApi = Omit<Api, keyof GithubCredentialApi | 'GET notifications' | 'PUT notifications' | 'POST notifications/test'> & GithubCredentialApi
+type FullApi = Omit<Api, keyof GithubCredentialApi> & GithubCredentialApi
+const maskSecret = (value: string | undefined) => value ? { configured: true, masked: `••••${value.length > 4 ? value.slice(-4) : ''}` }
+  : { configured: false }
+function saveOwnerNotify(body: OwnerNotifyUpdate): OwnerNotifyView {
+  const state = server.ownerNotify
+  if (body.clearBarkKey) state.barkKey = undefined
+  if (body.barkDeviceKey) state.barkKey = body.barkDeviceKey
+  if (body.clearWebhookToken) state.webhookToken = undefined
+  if (body.webhookToken) state.webhookToken = body.webhookToken
+  const bark = maskSecret(state.barkKey), webhook = maskSecret(state.webhookToken)
+  const { view } = state
+  state.view = { enabled: body.enabled ?? view.enabled, panelUrl: body.panelUrl ?? view.panelUrl,
+    quietHours: { ...view.quietHours, ...body.quietHours },
+    bark: { enabled: body.bark?.enabled ?? view.bark.enabled, serverUrl: body.bark?.serverUrl ?? view.bark.serverUrl, keyRef: view.bark.keyRef,
+      keyConfigured: bark.configured, ...bark.masked ? { keyMasked: bark.masked } : {} },
+    webhook: { enabled: body.webhook?.enabled ?? view.webhook.enabled, url: body.webhook?.url ?? view.webhook.url, tokenRef: view.webhook.tokenRef,
+      tokenConfigured: webhook.configured, ...webhook.masked ? { tokenMasked: webhook.masked } : {} } }
+  return state.view
+}
 type FullRouteParams<K extends keyof FullApi> = K extends keyof Api ? RouteParams<K> : unknown
 type Query<K extends keyof FullApi> = FullApi[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
 type Body<K extends keyof FullApi> = 'body' extends keyof FullApi[K] ? FullApi[K] extends { body?: infer B } ? B : undefined : undefined
@@ -682,10 +709,13 @@ const ROUTES: { [K in keyof FullApi]: Route<K> } = {
   'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => page(server.tickets[query.state === 'ended' ? 'ended'
     : 'open']) },
   'GET tickets/:id': { answer: ({ params }) => server.ticketDetails[params.id] ?? refuse(404, 'Ticket not found') },
-  'GET tickets/:id/timeline': { answer: ({ params }) => ticketOf(params.id) ? {
+  'GET tickets/:id/timeline': { answer: ({ params }) => ticketOf(params.id) ? server.timelines[params.id] ?? {
     ticketId: params.id, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 0,
     totalCompactions: 0, totalTurns: 0, totalToolCalls: 0, teamRoleCount: 0, sessionCount: 0, phases: [], events: [], roles: [],
   } : refuse(404, 'Ticket not found') },
+  'GET notifications': { answer: () => server.ownerNotify.view },
+  'PUT notifications': { body: true, answer: ({ body }) => saveOwnerNotify(body) },
+  'POST notifications/test': { body: true, answer: () => server.notifyResult },
   'POST tickets/:id/retry': { answer: ({ params }) => {
     const ticket = ticketOf(params.id)
     if (!ticket) return refuse(404, 'Ticket not found')
