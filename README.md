@@ -1,4 +1,4 @@
-# ds-superbox — Superagent & VM Console (`0.1.1`)
+# ds-superbox — Superagent & VM Console (`0.2.0`)
 
 **中文** | [English](README.en.md)
 
@@ -76,8 +76,8 @@ flowchart LR
 
 | 路径 | npm 包 | 版本 | 职责 |
 | :--- | :--- | :--- | :--- |
-| [`packages/dsh-superagent`](packages/dsh-superagent) | `ds-superbox` | `0.1.1` | Hub 组织编排插件（详见 [功能与使用文档](docs/FEATURES.md)） |
-| [`packages/dsh-truebot`](packages/dsh-truebot) | `truebot` | `0.1.1` | 「VM 管理」8 栏控制台、PTY / noVNC 桌面与 `truebot_*` 审批工具 |
+| [`packages/dsh-superagent`](packages/dsh-superagent) | `ds-superbox` | `0.2.0` | Hub 组织编排插件（详见 [功能与使用文档](docs/FEATURES.md)） |
+| [`packages/dsh-truebot`](packages/dsh-truebot) | `truebot` | `0.2.0` | 「VM 管理」8 栏控制台、PTY / noVNC 桌面与 `truebot_*` 审批工具 |
 | [`deploy/`](deploy) | — | — | Hub 与沙盒基础镜像 `Dockerfile`、一键装 gVisor 脚本与免克隆生产 Compose |
 
 ## 为什么选择 gVisor（`runsc`）沙盒

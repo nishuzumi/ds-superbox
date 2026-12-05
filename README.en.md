@@ -1,4 +1,4 @@
-# ds-superbox — Superagent & VM Console (`0.1.1`)
+# ds-superbox — Superagent & VM Console (`0.2.0`)
 
 [中文](README.md) | **English**
 
