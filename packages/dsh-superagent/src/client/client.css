@@ -831,7 +831,7 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
   .dt-reqlog-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dt-reqlog-panes { grid-template-columns: minmax(0, 1fr); }
 }
-.dt-on-card { display: flex; flex-direction: column; gap: 14px; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 12px; max-width: 640px; }
+.dt-on-card { display: flex; flex-direction: column; gap: 14px; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 12px; }
 .dt-on-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .dt-on-body { display: flex; flex-direction: column; gap: 14px; }
 .dt-on-body[data-disabled] { opacity: 0.6; }
@@ -844,7 +844,7 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-on-result[data-ok="true"] { color: var(--dsw-alias-state-success-primary); }
 .dt-on-result[data-ok="false"] { color: var(--dsw-alias-state-error-primary); }
 .dt-on-clock { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
-.dt-on-clock .dt-input { width: 104px; }
+.dt-on-clock .dt-input { width: 140px; }
 .dt-on-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-height: 32px; }
 .dt-on-status { font-size: 12px; color: var(--dsw-alias-label-caption); }
 .dt-tl { display: flex; flex-direction: column; gap: 16px; min-width: 0; font-variant-numeric: tabular-nums; }
