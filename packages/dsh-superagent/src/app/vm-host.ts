@@ -345,6 +345,14 @@ export function createVmHost(deps: VmHostDeps) {
     }
   }
 
+  async function applyCreationRepo(name: string, repo: string | undefined) {
+    if (!repo) return
+    const result = await truebot('PUT', `/v1/boxes/${encodeURIComponent(name)}/repo`, { repo }, true)
+    if (result.status !== 200) {
+      throw new VmError(result.status === 400 || result.status === 403 ? result.status : 409, `truebot repo bind answered ${result.status}: ${String(result.body?.error ?? '').slice(0, 200)}`)
+    }
+  }
+
   async function scrubBareRepoConfig(bareDir: string, github: string): Promise<void> {
     await run('git', ['--git-dir', bareDir, 'config', 'remote.origin.url', `https://github.com/${github}.git`])
     const keys = (await run('git', ['--git-dir', bareDir, 'config', '--name-only', '--get-regexp', '^(credential|http)\\.']).catch(() => ''))
@@ -1063,7 +1071,6 @@ export function createVmHost(deps: VmHostDeps) {
           pids: 512,
           autostart: request.ephemeral ? false : request.autostart ?? true,
           ...(request.ephemeral ? { ephemeral: true } : {}),
-          ...(trimmedGithub ? { repo: trimmedGithub } : {}),
           ...entry,
           mounts: [],
           env: {
@@ -1086,6 +1093,7 @@ export function createVmHost(deps: VmHostDeps) {
           const started = await truebot('POST', `/v1/boxes/${name}/start`)
           if (started.status !== 200) throw new Error(`truebot start answered ${started.status}`)
         }
+        await applyCreationRepo(name, trimmedGithub)
 
         // Provision /home/ubuntu inside the minimal VM container (0 host mounts).
         const uploadedBundle = await uploadSuperagentBundle(name, cfg.superagent)

@@ -283,6 +283,9 @@ it('skips remote port and status probes immediately when a box is exited, serves
 
 it('provisions ACP VMs with scoped create access, admin file access and configurable autostart', async () => {
   const adminExecCalls: Array<{ url: string; auth: string; body: any }> = []
+  const adminRepoCalls: Array<{ url: string; auth: string; body: any }> = []
+  const scopedDeletes: string[] = []
+  let refuseRepo = false
   const dir = mkdtempSync(join(tmpdir(), 'vm-autostart-')), root = join(dir, 'box'), secrets = join(dir, 'secrets')
   mkdirSync(root, { recursive: true })
   mkdirSync(secrets, { recursive: true })
@@ -308,6 +311,21 @@ it('provisions ACP VMs with scoped create access, admin file access and configur
     }
     if (req.method === 'PUT' && req.url?.startsWith('/v1/llm-gateway/upstreams/')) {
       res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+    if (req.method === 'PUT' && req.url?.endsWith('/repo')) {
+      adminRepoCalls.push({
+        url: `${req.method} ${req.url}`,
+        auth: String(req.headers.authorization ?? ''),
+        body: raw ? JSON.parse(raw) : undefined,
+      })
+      if (refuseRepo) {
+        res.writeHead(403, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'protected box' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ok: true }))
       return
     }
@@ -353,8 +371,13 @@ it('provisions ACP VMs with scoped create access, admin file access and configur
           }
           if (method === 'POST' && path === '/v1/boxes') {
             const spec = body as (typeof createdSpecs)[number]
+            if (spec.repo) return { status: 403, body: { error: 'repo binding is not allowed for this box' } }
             createdSpecs.push(spec)
             return { status: 201, body: { name: spec.name, ip: '172.30.0.10', state: 'running', autostart: spec.autostart } }
+          }
+          if (method === 'DELETE' && path.startsWith('/v1/boxes/')) {
+            scopedDeletes.push(path)
+            return { status: 200, body: { deleted: path.slice('/v1/boxes/'.length) } }
           }
           if (method === 'GET' && path.startsWith('/v1/boxes/')) {
             return { status: 200, body: { ip: '172.30.0.10', state: 'running', autostart: true } }
@@ -390,8 +413,11 @@ it('provisions ACP VMs with scoped create access, admin file access and configur
 
     expect(templateReads).toBe(1)
     expect(createdSpecs.find(spec => spec.name === 'voff')?.allow).toEqual(['models', 'control'])
-    expect(createdSpecs.find(spec => spec.name === 'vmin')?.repo).toBe('Acme/demo')
+    expect(createdSpecs.find(spec => spec.name === 'vmin')).not.toHaveProperty('repo')
     expect(createdSpecs.find(spec => spec.name === 'voff')).not.toHaveProperty('repo')
+    expect(adminRepoCalls).toEqual([
+      { url: 'PUT /v1/boxes/vmin/repo', auth: 'Bearer admin-operator-secret', body: { repo: 'Acme/demo' } },
+    ])
     expect(createdSpecs.find(spec => spec.name === 'vmin')?.env).toMatchObject({
       DSH_PERMISSION_MODE: 'danger-full-access', NODE_PATH: '/usr/lib/node_modules', LLM_KEY: 'gateway-injected',
       HTTP_PROXY: 'http://172.30.0.1:7890', HTTPS_PROXY: 'http://172.30.0.1:7890', NO_PROXY: '127.0.0.1,localhost,172.30.0.1',
@@ -426,6 +452,15 @@ it('provisions ACP VMs with scoped create access, admin file access and configur
         { id: 'dsh-superagent-web-search', name: 'dsh-superagent/web-search' },
       ] },
     ]))
+
+    refuseRepo = true
+    await expect(host.create({ name: 'vrepofail', repo: 'demo', github: 'Acme/demo' })).rejects.toMatchObject({
+      status: 403,
+      message: expect.stringMatching(/truebot repo bind answered 403/),
+    })
+    expect(scopedDeletes).toEqual(['/v1/boxes/vrepofail'])
+    expect(existsSync(join(secrets, 'vrepofail-daemon-token'))).toBe(false)
+    expect(envs.some(e => e.id === 'vrepofail')).toBe(false)
   } finally {
     vi.useRealTimers()
   }
