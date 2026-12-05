@@ -4,8 +4,8 @@
  * How work goes in and comes back, without the host ever acting on what the machine wrote:
  * - The host keeps a clean bare repository (`repo.path`) the machine cannot write. git on the host runs only there, always with
  *   `-c core.fsmonitor= -c core.hooksPath=/dev/null`, no system or global config, and object checks on fetch.
- * - In: the host bundles `repo.branch` (`git bundle create`), the transport writes the file onto the machine, and the machine
- *   fetches it into its own base clone and adds the ticket's worktree there, on branch `<ticket name>`.
+ * - In: the machine reuses its cached base or fetches the exact commit from GitHub. If needed the host sends a bundle.
+ *   The machine adds the ticket's worktree on branch `<ticket name>` after fetching any restored ticket commits.
  * - Out: the machine bundles `<base>..refs/heads/<name>`, the transport reads the file back, and the host verifies it (its
  *   prerequisite is the recorded base, its one head is the expected branch) and fetches it into `refs/heads/superagent/<name>`
  *   of the clean repository, with fsck on. A bundle carries objects and refs only: the machine's .git/config, hooks and
@@ -15,7 +15,7 @@
  */
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { join, posix, resolve } from 'node:path'
 import type { Ticket, Trigger } from '../core/index.ts'
 import { KV } from '../kv.ts'
@@ -31,7 +31,7 @@ interface Transport {
   kind: string; maxWriteBytes: number
   exec(argv: string[], options?: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number; signal?: AbortSignal }): Promise<ExecResult>
   readFile(path: string, options?: { signal?: AbortSignal }): Promise<Buffer | null>
-  writeFile(path: string, bytes: Buffer): Promise<{ version: string }>
+  writeFile(path: string, bytes: Buffer, options?: { signal?: AbortSignal }): Promise<{ version: string }>
 }
 type CreateTransport = (config: Environment['transport'], timingLog?: string) => Transport
 
@@ -334,9 +334,8 @@ export class RemoteEnvironments {
     return r.exitCode === 0
   }
   /**
-   * Makes a ticket's worktree on its machine: bundles the base branch of the clean repository, sends it, fetches it into the
-   * machine's base clone, adds the worktree on branch `<name>` at the host's commit, runs the environment's prepare command
-   * there, and checks the worktree's git config. Returns the base commit.
+   * Makes a ticket's worktree on its machine at the host's commit, runs the environment's prepare command there,
+   * and checks the worktree's git config. Returns the base commit.
    */
   /** The prepares running on each machine, one after another (stage 3): worktrees of one base share its git config and locks. */
   private readonly preparing = new Map<string, Promise<unknown>>()
@@ -362,24 +361,24 @@ export class RemoteEnvironments {
     // this host's files, so a base that carries one is not sent (stage 6).
     const bad = outsideLinks(await this.linksOf(env, restored || base, signal))
     if (bad.length) throw new Error(`The base ${base.slice(0, 7)} of ${env.repo.path} has symbolic links that point outside the repository (${bad.map(link => `${link.path} -> ${link.target}`).join(', ')}); it is not sent to ${env.id}`)
-    const temp = await mkdtemp(join(this.host.stateDir, 'remote-'))
-    try {
-      const file = join(temp, 'base.bundle')
-      await this.hostGit(env, ['bundle', 'create', '-q', file, `refs/heads/${env.repo.branch}`, ...(restored ? [restoredRef] : [])], signal)
-      const bytes = await readFile(file)
-      const transport = await this.transport(env)
-      if (bytes.length > transport.maxWriteBytes) throw new Error(`the base bundle (${bytes.length} bytes) exceeds the ${env.transport.kind} transport's ${transport.maxWriteBytes}-byte write limit`)
-      await transport.writeFile(`${env.root}/.superagent/base.bundle`, bytes)
-    } finally { await rm(temp, { recursive: true, force: true }) }
-    await this.run(env, `set -e; root=$1; dir=$2; name=$3; base=$4; branch=$5; restored=$6; git="${REMOTE_GIT}"
+    const cached = await this.run(env, `set -e; root=$1; base=$2; restored=$3; url=$4; git="${REMOTE_GIT}"
 [ -d "$root/.base/.git" ] || { rm -rf "$root/.base"; $git init -q "$root/.base"; }
-$git -C "$root/.base" fetch -q --no-tags "$root/.superagent/base.bundle" "+refs/heads/$branch:refs/remotes/host/$branch"
-if [ -n "$restored" ]; then
-  $git -C "$root/.base" fetch -q --no-tags "$root/.superagent/base.bundle" "+refs/heads/superagent/$name:refs/remotes/host/superagent/$name"
+cd "$root/.base"
+has_commit() { $git cat-file -e "$1^{commit}" 2>/dev/null; }
+if ! has_commit "$base" && [ -n "$url" ]; then
+  $git fetch -q --no-tags --no-write-fetch-head --depth=1 "$url" "$base:refs/superagent-base/$base" || true
 fi
+if ! has_commit "$base"; then echo missing
+elif [ -n "$restored" ] && ! has_commit "$restored"; then echo restore
+fi`, [env.root, base, restored || '', env.github ? `https://github.com/${env.github.repository}.git` : ''], { signal })
+    const needed = cached.stdout.trim()
+    if (needed === 'missing' || needed === 'restore') {
+      await this.sendBaseBundle(env, base, restored ? restoredRef : '', needed === 'restore', signal)
+    }
+    await this.run(env, `set -e; root=$1; dir=$2; name=$3; base=$4; restored=$5; git="${REMOTE_GIT}"
 $git -C "$root/.base" cat-file -e "$base^{commit}"
 [ -e "$dir/.git" ] || $git -C "$root/.base" worktree add -q -b "$name" "$dir" "\${restored:-$base}"
-rm -f "$root/.superagent/base.bundle"; mkdir -p "$root/.superagent/env"`, [env.root, directory, name, base, env.repo.branch, restored || ''], { signal })
+mkdir -p "$root/.superagent/env"`, [env.root, directory, name, base, restored || ''], { signal })
     // The ticket's variables for its worker's shell (vm-env.ts), beside its directory where the worker may not write.
     await this.writeTicketEnvironment(env, directory, variables)
     if (env.prepare.trim()) await this.run(env, `cd "$1" && sh -c "$2"`, [directory, env.prepare], { timeoutMs: 10 * 60_000, env: variables, signal })
@@ -390,6 +389,91 @@ rm -f "$root/.superagent/base.bundle"; mkdir -p "$root/.superagent/env"`, [env.r
     if (local.length) throw new Error(`The git configuration of the worktree on ${env.id} sets ${local.join(', ')}; remove them.`)
     await this.log('worktrees.jsonl', { ticket: ticket.id, environment: env.id, directory, base })
     return base
+  }
+
+  private async sendBaseBundle(env: Environment, base: string, restoredRef: string, delta: boolean, signal: AbortSignal): Promise<void> {
+    const temp = await mkdtemp(join(this.host.stateDir, 'remote-'))
+    const out = `${env.root}/.superagent/base.bundle`
+    const file = join(temp, 'base.bundle')
+    const branchRef = `refs/heads/${env.repo.branch}`
+    try {
+      if (delta) {
+        delta = await this.hostGit(env, ['merge-base', '--is-ancestor', base, restoredRef], signal).then(() => true, () => false)
+        signal.throwIfAborted()
+      }
+      if (delta) {
+        delta = await this.hostGit(env, ['bundle', 'create', '-q', file, restoredRef, `^${base}`], signal).then(() => true, () => false)
+        signal.throwIfAborted()
+        if (delta && await this.installBaseBundle(env, out, file, [restoredRef], true, signal)) return
+      }
+      await this.hostGit(env, ['bundle', 'create', '-q', file, branchRef, ...(restoredRef ? [restoredRef] : [])], signal)
+      await this.installBaseBundle(env, out, file, [branchRef, ...(restoredRef ? [restoredRef] : [])], false, signal)
+    } finally {
+      await Promise.all([rm(temp, { recursive: true, force: true }), this.removeRemoteBundle(env, out)])
+    }
+  }
+
+  private async installBaseBundle(env: Environment, out: string, file: string, refs: string[], delta: boolean, signal: AbortSignal): Promise<boolean> {
+    await this.writeFileChunked(env, out, file, signal)
+    const result = await this.run(env, `set -e; base=$1; bundle=$2; delta=$3; shift 3; git="${REMOTE_GIT}"
+if [ "$delta" = 1 ]; then $git -C "$base" bundle verify "$bundle" >/dev/null 2>&1 || exit 42; fi
+for ref do
+  $git -C "$base" fetch -q --no-tags --no-write-fetch-head "$bundle" "+$ref:refs/remotes/host/\${ref#refs/heads/}"
+done
+shallow="$base/.git/shallow"
+if [ "$delta" = 0 ] && [ -f "$shallow" ]; then
+  next=$(mktemp "$shallow.XXXXXXXX")
+  trap 'rm -f -- "$next"' EXIT
+  while IFS= read -r sha; do
+    commit=$($git -C "$base" cat-file commit "$sha")
+    parents=$(printf '%s\\n' "$commit" | awk 'NF == 0 { exit } $1 == "parent" { print $2 }')
+    for parent in $parents; do
+      if ! $git -C "$base" cat-file -e "$parent^{commit}" 2>/dev/null; then
+        printf '%s\\n' "$sha"
+        break
+      fi
+    done
+  done < "$shallow" > "$next"
+  if [ -s "$next" ]; then mv -- "$next" "$shallow"; else rm -f -- "$shallow"; fi
+fi`, [`${env.root}/.base`, out, delta ? '1' : '0', ...refs], { signal, ok: delta ? [0, 42] : [0] })
+    return result.exitCode === 0
+  }
+
+  private async writeFileChunked(env: Environment, path: string, localFile: string, signal: AbortSignal): Promise<void> {
+    const transport = await this.transport(env)
+    const limit = transport.maxWriteBytes
+    signal.throwIfAborted()
+    if (!(limit > 0)) throw new Error(`the ${env.transport.kind} transport's ${limit}-byte write limit cannot transfer a base bundle`)
+    const handle = await open(localFile, 'r')
+    try {
+      const { size } = await handle.stat()
+      const buffer = Buffer.allocUnsafe(Math.min(size, limit))
+      const chunked = size > limit
+      let offset = 0, part = 0
+      do {
+        signal.throwIfAborted()
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
+        if (offset < size && bytesRead === 0) throw new Error('unexpected end of base bundle')
+        await transport.writeFile(chunked ? `${path}.part.${part}` : path, buffer.subarray(0, bytesRead), { signal })
+        offset += bytesRead
+        part++
+      } while (offset < size)
+      if (chunked) await this.run(env, `set -e; path=$1; count=$2; i=0
+while [ "$i" -lt "$count" ]; do
+  cat -- "$path.part.$i"
+  rm -f -- "$path.part.$i"
+  i=$((i + 1))
+done > "$path"`, [path, String(part)], { signal })
+    } finally {
+      await handle.close()
+    }
+  }
+
+  private async removeRemoteBundle(env: Environment, path: string): Promise<void> {
+    if (this.host.lifetime?.aborted) return
+    const timeout = AbortSignal.timeout(5_000)
+    const signal = this.host.lifetime ? AbortSignal.any([timeout, this.host.lifetime]) : timeout
+    await until(this.run(env, 'rm -f -- "$1" "$1".part.*', [path], { timeoutMs: 5_000, signal }).catch(() => {}), signal, 5_000)
   }
 
   async writeTicketEnvironment(env: Environment, directory: string, variables: Record<string, string>): Promise<void> {
@@ -624,13 +708,42 @@ head=$(printf '%s\\n' "$heads" | REF="$ref" awk '$2 == ENVIRON["REF"] { print $1
 [ -n "$head" ] || { echo "remote branch $branch not found" >&2; exit 2; }
 if [ "$head" = "$before" ]; then echo UNCHANGED; exit 0; fi
 mkdir -p "$root/.superagent"
+(
+flock -x 9
+sync="$root/.superagent/sync.git"
+init_sync() {
+  rm -rf -- "$sync"
+  $git init -q --bare "$sync"
+  $git -C "$sync" remote add origin "$url"
+}
+fetch_sync() {
+  $git -C "$sync" fetch -q --no-tags --no-write-fetch-head --filter=blob:none origin "+$ref:$ref"
+}
+if [ ! -d "$sync/objects" ] || [ "$($git -C "$sync" config --get remote.origin.url)" != "$url" ]; then
+  init_sync
+fi
+if ! fetch_sync; then
+  init_sync
+  fetch_sync
+fi
+after=$($git -C "$sync" rev-parse --verify "$ref^{commit}")
+if [ "$after" = "$before" ]; then echo UNCHANGED; exit 0; fi
+if ! GIT_NO_LAZY_FETCH=1 $git -C "$sync" cat-file -e "$before^{commit}" 2>/dev/null ||
+   ! $git -C "$sync" merge-base --is-ancestor "$before" "$after"; then
+  echo "DIVERGED $after"
+  exit 0
+fi
 tmp=$(mktemp -d "$root/.superagent/sync.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
-$git init -q --bare "$tmp"
-$git -C "$tmp" fetch -q --no-tags "$url" "+$ref:$ref"
-$git -C "$tmp" bundle create -q "$tmp/sync.bundle" "$ref"
-mv -- "$tmp/sync.bundle" "$out"`, [env.root, repository, branch, out, before], { timeoutMs, signal })
-      removeOut = made.stdout.trim() !== 'UNCHANGED'
+$git -C "$sync" bundle create -q "$tmp/sync.bundle" "$ref" "^$before"
+mv -- "$tmp/sync.bundle" "$out"
+) 9>"$root/.superagent/sync.lock"`, [env.root, repository, branch, out, before], { timeoutMs, signal })
+      const status = made.stdout.trim()
+      if (status.startsWith('DIVERGED ')) {
+        const after = status.slice('DIVERGED '.length)
+        throw new Error(`GitHub's ${branch} (${after.slice(0, 7)}) does not follow this host's (${before.slice(0, 7)}); not taken`)
+      }
+      removeOut = status !== 'UNCHANGED'
       signal.throwIfAborted()
       if (!removeOut) {
         await this.log('sync.jsonl', { ...entry, after: before, commits: 0, unchanged: true })

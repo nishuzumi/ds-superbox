@@ -75,10 +75,10 @@ export function createTransport({ url, tokenFile, box }: Environment['transport'
       if (!response.ok) throw new TransportError(`truebot GET files: ${response.status} ${await response.text()}`, response.status === 409 ? 'UNAVAILABLE' : 'FAILED', response.status)
       return Buffer.from(await response.arrayBuffer())
     }),
-    writeFile: (path: string, bytes: Buffer) => timed(timingLog, 'writeFile', async () => {
+    writeFile: (path: string, bytes: Buffer, { signal }: { signal?: AbortSignal } = {}) => timed(timingLog, 'writeFile', async () => {
       if (bytes.length > maxWriteBytes) throw new TransportError(`a write of ${bytes.length} bytes exceeds this transport's ${maxWriteBytes}-byte limit`, 'TOO_LARGE')
       const response = await fetch(fileUrl(path), {
-        method: 'PUT', body: bytes as Uint8Array<ArrayBuffer>,
+        method: 'PUT', signal, body: bytes as Uint8Array<ArrayBuffer>,
         headers: { authorization: authorization(), 'content-type': 'application/octet-stream' },
       })
       const { version } = await jsonResult<{ version: string }>(response, 'PUT files')
